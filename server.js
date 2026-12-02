@@ -14,6 +14,7 @@ const TYPES = {
   ".svg": "image/svg+xml",
   ".css": "text/css; charset=utf-8",
   ".json": "application/json",
+  ".ttf": "font/ttf",
 };
 
 http

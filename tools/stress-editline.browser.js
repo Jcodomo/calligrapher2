@@ -1,6 +1,7 @@
 // Edit Text keeps the line: three lines of a PDF changed in place sit on their original baselines on screen and in
 // the saved PDF and Editable PDF. Needs web/_t/enc/plain.pdf. Run as an async function body in the app page.
 // Edit Text: a line of the PDF changed in place must keep the original line's baseline, on screen and in the saved file
+// Edit Text: a line of the PDF changed in place must keep the original line's baseline, on screen and in the saved file
 for (let i = 0; i < 80 && !window.__cal2AppReady; i++) await new Promise((r) => setTimeout(r, 250));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (f, ms = 15000) => { const t = performance.now(); while (performance.now() - t < ms) { const v = await f(); if (v) return v; await sleep(80); } return null; };

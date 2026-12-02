@@ -11,6 +11,7 @@ const AX = {
   rb: "wght@400;700",
   r: "",
   rbi: "ital,wght@0,400;0,700;1,400",
+  local: "",   // a font file shipped with the app (web/fonts/custom), loaded with FontFace
 };
 // [family, category, axes, extra fallback]
 const LIB = [
@@ -45,10 +46,21 @@ const LIB = [
   ["Mr Dafoe", "Handwriting", "r"], ["Herr Von Muellerhoff", "Handwriting", "r"], ["Alex Brush", "Handwriting", "r"], ["Parisienne", "Handwriting", "r"],
   ["Yellowtail", "Handwriting", "r"], ["La Belle Aurore", "Handwriting", "r"], ["Cedarville Cursive", "Handwriting", "r"], ["Rock Salt", "Handwriting", "r"],
   ["Covered By Your Grace", "Handwriting", "r"],
+  // our own fonts, shipped in web/fonts/custom (sources: tools/fonts/build_*.py)
+  ["Quickhand Cursive", "Handwriting", "local", "", "QuickhandSignature-Cursive.ttf"],
+  ["Quickhand Cursive Fine", "Handwriting", "local", "", "QuickhandSignature-CursiveFine.ttf"],
+  ["Quickhand Regular", "Handwriting", "local", "", "QuickhandSignature-Regular.ttf"],
+  ["Quickhand Fine", "Handwriting", "local", "", "QuickhandSignature-Fine.ttf"],
+  ["Quickhand Bold", "Handwriting", "local", "", "QuickhandSignature-Bold.ttf"],
+  ["Quickhand Upright", "Handwriting", "local", "", "QuickhandSignature-Upright.ttf"],
+  ["Quickhand Loose", "Handwriting", "local", "", "QuickhandSignature-Loose.ttf"],
+  ["Quickhand Narrow", "Handwriting", "local", "", "QuickhandSignature-Narrow.ttf"],
+  ["Stamp Modern", "Serif", "local", "'Century Schoolbook', Tinos", "StampModern-Regular.ttf"],
 ];
 const GENERIC = { Sans: "sans-serif", Serif: "serif", Mono: "monospace", Display: "sans-serif", Handwriting: "cursive" };
-export const FONT_LIB = LIB.map(([name, cat, axes, extra]) => ({
-  name, cat, axes, google: axes !== "sys",
+export const FONT_LIB = LIB.map(([name, cat, axes, extra, file]) => ({
+  // "google" = fetched on demand (from Google Fonts, or from web/fonts/custom when `url` is set)
+  name, cat, axes, google: axes !== "sys", url: file ? "./fonts/custom/" + file : null,
   css: `"${name}"${extra ? ", " + extra : ""}, ${GENERIC[cat]}`,
 }));
 export const FONT_CATS = ["Your PDFs", "Sans", "Serif", "Mono", "Display", "Handwriting"];
@@ -88,6 +100,12 @@ export function ensureFont(name) {
   const f = fontEntry(name);
   if (!f || !f.google) return Promise.resolve(false);
   if (loading.has(f.name)) return loading.get(f.name);
+  if (f.url) {
+    const p = new FontFace(f.name, `url("${f.url}")`).load()
+      .then((ff) => { document.fonts.add(ff); return true; }).catch(() => false);
+    loading.set(f.name, p);
+    return p;
+  }
   const fam = f.name.replace(/ /g, "+");
   const spec = AX[f.axes];
   const p = (async () => {

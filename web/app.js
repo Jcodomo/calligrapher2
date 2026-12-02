@@ -4,7 +4,7 @@
 import { initPdfEditor } from "./pdfedit.js?v=55";
 import { saveRecent, saveRecentWork, listRecents, getRecent, delRecent, makeRecentCard, listMemory, saveMemory, forgetMemory } from "./recents.js?v=3";
 import { primeFromStrokes, supportedChar } from "./neural.js?v=2";
-import { FONT_LIB, FONT_CATS, fontEntry, ensureFont, ensureFontsIn, matchPdfFont, addUserFont, removeUserFont } from "./fonts.js?v=4";
+import { FONT_LIB, FONT_CATS, fontEntry, ensureFont, ensureFontsIn, matchPdfFont, addUserFont, removeUserFont } from "./fonts.js?v=5";
 import { scanPdfWatermarks, removePdfWatermarks, eraseColor, inpaint, pageBackground } from "./watermark.js?v=2";
 import { pdfjsReady, pdfLibReady, warmPdfLibs, prefetchOn, canvasBytes } from "./libs.js?v=2";
 import { stripEditedText, putWordsBack } from "./pdftext.js?v=3";
@@ -637,7 +637,7 @@ const REF_W = 800;                 // thickness units are px on an 800-px-wide p
 const DRAW_TOOLS = new Set(["pen", "highlight", "line", "arrow", "underline", "strike", "blur"]);
 const FREEHAND = (k) => k === "pen" || k === "highlight" || k === "blur";
 const UNDER = (k) => k === "highlight" || k === "blur";   // drawn under the objects on the page
-const CLICK_TOOLS = new Set(["text", "sig", "sigblock", "handwrite", "date", "check", "note", "field:text", "field:date", "field:check", "field:sig"]);
+const CLICK_TOOLS = new Set(["text", "sig", "osig", "odate", "sigblock", "handwrite", "date", "check", "note", "field:text", "field:date", "field:check", "field:sig"]);
 const BOX_TOOLS = new Set(["shape:rect", "shape:ellipse", "whiteout", "redact"]);
 const STICKY_TOOLS = new Set(["check"]);
 const PALETTE = ["#000000", "#1b1b1f", "#5f6368", "#ffffff", "#e23b3b", "#f0a500", "#ffd400", "#1f9d55", "#0b7285", "#398dff", "#11295b", "#7c5cff"];
@@ -658,6 +658,7 @@ const TOOL_HINTS = {
   edittext: "Click any text in the PDF to change it — it keeps the PDF's own font. Select it and press Delete to remove it.",
   text: "Click on the page where the text box should go.", sig: "Click on the page to place your signature. Type it in the side panel.",
   handwrite: "Click on the page to write the side panel's text in handwriting.", date: "Click on the page to add the date.",
+  osig: "Click on the page to sign: the name in your Quickhand signature font.", odate: "Click on the page to add the date and time in your Stamp Modern font.",
   check: "Click each box to tick it.", note: "Click on the page to stick a note.",
   "field:text": "Click to add a fillable text field.", "field:date": "Click to add a date field.", "field:check": "Click to add a checkbox field.", "field:sig": "Click to add a signature field.",
   "shape:rect": "Drag on the page to draw a rectangle.", "shape:ellipse": "Drag on the page to draw an ellipse.",
@@ -1831,6 +1832,33 @@ function addDateItem(x, y) {
   const it = pushItem({ type: "text", isDate: true, date, time, tz, nw: 0.36, ar: 0.11, text: fmtStamp(date, time, tz), font: 6 }, x, y);
   render(); return it;
 }
+// ---- Official signature / Official date: the name typed in your own Quickhand handwriting font, and the date
+// and time in your Stamp Modern font. The signature is a text box (so Fit box, Line up, layers and exact placing
+// all work); the date is a normal date (it keeps the document's one signing time).
+const OFFICIAL_SIG_FONTS = ["Quickhand Cursive", "Quickhand Cursive Fine", "Quickhand Regular", "Quickhand Fine", "Quickhand Bold", "Quickhand Upright", "Quickhand Loose", "Quickhand Narrow"];
+const OFFICIAL_DATE_FONT = DOC_FONTS.findIndex((f) => /Stamp Modern/.test(f.name));
+const OFF = { sigFont: "Quickhand Cursive", pt: 22, ink: "#1d2b53" };
+function addOfficialSig(x, y) {
+  if (!doc) return null;
+  const pts = pagePts(curPage), name = (TD.officialName || "").trim();
+  const it = pushItem({ type: "text", tbox: true, official: "sig", ff: OFF.sigFont, fs: OFF.pt / pts, color: OFF.ink, bg: "none", align: "left", nw: 0.3, ar: ((OFF.pt * (1.2 + 2 * TB_PAD)) / pts) / 0.3, text: name || "Your Name" }, x, y);
+  render();
+  // once the font is in, the box sits tight around the name; with no name yet, the words are ready to be typed over
+  ensureFont(OFF.sigFont).then(() => requestAnimationFrame(() => {
+    if (!docItems.includes(it)) return;
+    tightenTextBox(it); selId = it.id; render();
+    if (!name) requestAnimationFrame(() => { const el = document.querySelector(`#ed_pages .ditem[data-id="${it.id}"]`); if (!el) return; startTboxEdit(it, el); const td = el.querySelector(".tbtext"); if (td) { const r = document.createRange(); r.selectNodeContents(td); const sl = getSelection(); sl.removeAllRanges(); sl.addRange(r); } });
+  }));
+  if (!name) toast("Type the signer's name - it is written in your Quickhand signature font. Pick another style above.");
+  return it;
+}
+function addOfficialDate(x, y) {
+  if (!doc) return null;
+  const { date, time, tz } = signMoment();
+  const it = pushItem({ type: "text", isDate: true, official: "date", date, time, tz, nw: 0.36, ar: 0.11, text: fmtStamp(date, time, tz), font: OFFICIAL_DATE_FONT >= 0 ? OFFICIAL_DATE_FONT : 6, color: OFF.ink }, x, y);
+  ensureFont("Stamp Modern").then(() => render());
+  render(); return it;
+}
 // ---- signing block: "Signed by", the signature, the printed name and the document's signing code ---------------
 // Ghost Calligrapher's own signature block. The signature is typed in a script font (or written by the handwriting
 // engine); the printed name sits under it. The code is the start of the SHA-256 fingerprint of the document as it was
@@ -2226,6 +2254,8 @@ function placeAt(tool, pi, x, y) {
   else if (tool === "sig") addSigItem(x, y, "signature");
   else if (tool === "handwrite") addSigItem(x, y, "writing");
   else if (tool === "date") addDateItem(x, y);
+  else if (tool === "osig") addOfficialSig(x, y);
+  else if (tool === "odate") addOfficialDate(x, y);
   else if (tool === "check") addCheckItem(x, y);
   else if (tool === "note") addNoteItem(x, y);
   else if (tool === "sigblock") addSigBlock(x, y);
@@ -2418,6 +2448,7 @@ function startTboxEdit(it, el, cx, cy) {
       if (disp !== td.textContent) { const off = caretOffset(td); td.textContent = disp; setCaret(td, off == null ? disp.length : off); }
       it.text = logical;
     } else it.text = td.innerText.replace(/\n$/, "");
+    if (it.official === "sig" && it.text.trim() && it.text.trim() !== "Your Name") TD.officialName = it.text.trim();   // the next Official signature starts with this name
     if (it.tedit) syncPristineEl(it, el, td);
     const ovW = el.parentNode ? el.parentNode.clientWidth : 1;
     if (it.tedit && td.scrollWidth > el.clientWidth + 1) { el.style.width = td.scrollWidth + "px"; it.nw = td.scrollWidth / ovW; }
@@ -2425,7 +2456,7 @@ function startTboxEdit(it, el, cx, cy) {
     it.ar = el.clientHeight / el.clientWidth;
   };
   td.onpaste = (ev) => { ev.preventDefault(); const t = (ev.clipboardData || window.clipboardData).getData("text"); document.execCommand("insertText", false, it.tedit ? t.replace(/\s*\n\s*/g, " ") : t); };
-  td.onblur = () => { td.removeAttribute("contenteditable"); editingId = null; render(); };
+  td.onblur = () => { td.removeAttribute("contenteditable"); editingId = null; if (it.official === "sig" && (it.text || "").trim() && it.text.trim() !== "Your Name") { TD.officialName = it.text.trim(); tightenTextBox(it); return; } render(); };
   td.onkeydown = (ev) => { ev.stopPropagation(); if (ev.altKey && ev.key.startsWith("Arrow")) { ev.preventDefault(); nudgeItem(it, ev.key, ev.shiftKey); return; } if (ev.key === "Escape") td.blur(); if (ev.key === "Enter" && it.tedit) { ev.preventDefault(); td.blur(); } };
 }
 function startInlineEdit(it, el) {
@@ -2450,8 +2481,20 @@ function tboxBaseline(it, dispW) {
 // font, line spacing and size (the browser rounds a font's ascent / descent at small sizes, so it is measured at
 // the size it is shown at): the font's own numbers are often a little off from what is drawn
 const baselineCache = new Map();
+// a line of this text: its height and its baseline from the top (in em of the font size), as the browser draws it
+function domLineBox(f, lh, px, text) {
+  px = Math.max(2, Math.round((px || 100) * 1000) / 1000);   // exact: the browser snaps baselines to whole pixels, so a size rounded even slightly can land a pixel off
+  const t = String(text || "Hg").slice(0, 80), key = `L|${f.style}|${f.weight}|${f.css}|${lh}|${px}|${t}`, hit = baselineCache.get(key); if (hit) return hit;
+  const d = document.createElement("div"), sp = document.createElement("span"), m = document.createElement("span");
+  d.style.cssText = `position:absolute;left:-9999px;top:0;visibility:hidden;font-family:${f.css};font-size:${px}px;font-weight:${f.weight};font-style:${f.style};line-height:${lh};padding:0;white-space:pre`;
+  sp.textContent = t; m.style.cssText = "display:inline-block;width:0;height:0;vertical-align:baseline"; sp.appendChild(m); d.appendChild(sp); document.body.appendChild(d);
+  const top = d.getBoundingClientRect().top, v = { base: (m.getBoundingClientRect().top - top) / px, height: d.getBoundingClientRect().height / px }; d.remove();
+  let ready = false; try { ready = document.fonts.check(`${f.style} ${f.weight} 100px ${f.css}`, t); } catch (_) {}
+  if (ready) { if (baselineCache.size > 4000) baselineCache.clear(); baselineCache.set(key, v); }
+  return v;
+}
 function domBaselineEm(f, lh, px) {
-  px = Math.max(2, Math.round((px || 100) * 8) / 8);
+  px = Math.max(2, Math.round((px || 100) * 1000) / 1000);   // exact: the browser snaps baselines to whole pixels, so a size rounded even slightly can land a pixel off
   const key = `${f.style}|${f.weight}|${f.css}|${lh}|${px}`, hit = baselineCache.get(key); if (hit != null) return hit;
   const d = document.createElement("div"), m = document.createElement("span");
   d.style.cssText = `position:absolute;left:-9999px;top:0;visibility:hidden;font-family:${f.css};font-size:${px}px;font-weight:${f.weight};font-style:${f.style};line-height:${lh};padding:0;white-space:pre`;
@@ -3160,6 +3203,9 @@ function renderProps() {
   const dupDel = () => { const c = pcell(pbtn(ICON_DUP, false, duplicateSelection, "Duplicate")); if (!it) return c; layerButtons(it).forEach((b) => c.append(b)); const fr = document.createDocumentFragment(); fr.append(c, posCell(it)); return fr; };
   if (edMode === "organize") { add(mk("div", { className: "phint" }, "Drag pages to reorder · click to select (Ctrl/Shift for several) · double-click to open a page · drop files to add them")); return; }
   if (edMode === "convert" && !it && !d) { add(mk("div", { className: "phint" }, "Pick a tool above. It works on the document as you see it; results that change the document update it here (Ctrl+Z undoes).")); return; }
+  if (it && it.tbox && it.official === "sig") {
+    add(pcell(mk("label", {}, "Official signature"), selBox(OFFICIAL_SIG_FONTS.map((n) => [n, n.replace("Quickhand ", "")]), OFFICIAL_SIG_FONTS.includes(it.ff) ? it.ff : OFF.sigFont, (v) => { it.ff = v; OFF.sigFont = v; ensureFont(v).then(() => requestAnimationFrame(() => tightenTextBox(it))); render(); }, "Handwriting style (your Quickhand fonts)")));
+  }
   if (it && it.tbox) {
     const info = pfontInfo(it);
     add(pcell(fontPicker(info && !it.ffOverride ? "__pdf" : fontByKey(it.ff).name, !!info, (v, m) => {
@@ -3827,9 +3873,16 @@ async function drawDocItemToCtx(ctx, it, W, H, res) {
       if (it.text) { ctx.fillStyle = itemColor(it); ctx.textBaseline = "alphabetic"; ctx.font = `${h * 0.42}px ${DOC_FONTS[it.font || 0].css}`; ctx.fillText(it.text, x + 6 * res, y + h * 0.82); }
     }
   } else {
-    ctx.fillStyle = itemColor(it); ctx.font = `${it.isMark ? "700 " : ""}${h * 0.7}px ${DOC_FONTS[it.font || 0].css}`; ctx.textBaseline = "middle";
-    if (it.isMark) { ctx.textAlign = "center"; ctx.fillText(it.text, x + w / 2, y + h / 2); ctx.textAlign = "left"; }
-    else ctx.fillText(it.text, x, y + h / 2);
+    const fam = DOC_FONTS[it.font || 0].css; await ensureFontsIn(fam);
+    try { await document.fonts.load(`${it.isMark ? "700 " : ""}20px ${fam}`, String(it.text || "A").slice(0, 40)); } catch (_) {}
+    ctx.fillStyle = itemColor(it); ctx.font = `${it.isMark ? "700 " : ""}${h * 0.7}px ${fam}`;
+    if (it.isMark) { ctx.textBaseline = "middle"; ctx.textAlign = "center"; ctx.fillText(it.text, x + w / 2, y + h / 2); ctx.textAlign = "left"; }
+    else {
+      // on screen the line (line-height 1) is centred in the box, its baseline where the browser puts it for this font
+      // (letters the font lacks, like "|", come from a fallback font and can make the line taller: measured with the real text)
+      const scr = it.nw * pageDispW(it.page || 0) * it.ar * 0.7, lb = domLineBox({ style: "normal", weight: 400, css: fam }, 1, scr, it.text);
+      ctx.textBaseline = "alphabetic"; ctx.fillText(it.text, x, y + (h - lb.height * h * 0.7) / 2 + lb.base * h * 0.7);
+    }
   }
   ctx.restore();
 }

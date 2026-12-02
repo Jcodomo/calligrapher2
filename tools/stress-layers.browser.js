@@ -1,7 +1,6 @@
 // Layers and tight text boxes: layer order (forward / backward / Ctrl+] [), a background box behind an object,
 // Fit box (auto fit, also double-click a resize dot), boxes down to 3px and shorter than their text, dragging a text box
 // by its frame, and saving (flat and editable) with a shape under text.
-// Needs web/_t/enc/plain.pdf (tools/locked-pdfs/make-base.browser.js). Run as an async function body in the app page.
 for (let i = 0; i < 80 && !window.__cal2AppReady; i++) await new Promise((r) => setTimeout(r, 250));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (f, ms = 15000) => { const t = performance.now(); while (performance.now() - t < ms) { const v = await f(); if (v) return v; await sleep(80); } return null; };

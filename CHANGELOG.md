@@ -7,6 +7,11 @@ The same list is on the site at https://jcodomo.github.io/calligrapher2/changelo
 
 ## 2026-12-02
 
+### Forms & signing
+- **Official signature and Official date** (Fill & Sign toolbar). Official signature writes the signer's name in your own Quickhand handwriting font: Cursive by default, with Cursive Fine, Regular, Fine, Bold, Upright, Loose and Narrow to pick from in the bar. The first time, "Your Name" is ready to type over, and the name is remembered for the next signature. It is a text box, so Fit box, Line up, layers and exact placing all work on it. Official date puts the document's signing date and time (12/02/2026 | 3:44 PM EST) in your Stamp Modern font, and keeps every date on the document the same.
+- **Your Quickhand and Stamp Modern fonts now load on the site.** They were listed among the date and signature fonts but their files had never been published, so they fell back to a plain script or serif font. They are now part of the site (sources: tools/fonts/build_font.py and build_signature_font.py) and in the font picker under Handwriting.
+- Saved dates are drawn once their font has loaded, on the same line as on screen (before, a date could be saved in a fallback font, and up to 2.6 pt lower than shown).
+
 ### Editor
 - **Layers.** Every object (text boxes, pictures, signatures, shapes, covers, dates…) has Bring forward and Send backward buttons next to Duplicate. One click moves it past the next object it overlaps; Shift-click sends it to the very top or bottom; Ctrl+] and Ctrl+[ (with Shift for top / bottom) do the same. What you see is what is saved, in both PDF and Editable PDF (a shape with something layered on it is drawn on the page instead of as a comment, which would always sit on top).
 - **Background behind an object:** a new button puts a filled box just behind the selected object, a little larger than it (white by default; pick any colour, drag or resize it like any box), to cover what is on the page under some text or a signature.
