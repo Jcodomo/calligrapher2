@@ -541,6 +541,29 @@
   body.pdfmode #pdfedit_panel{display:block}
   body.pdfmode #pdfedit_stage{display:flex;flex-wrap:wrap;align-content:flex-start;justify-content:center;gap:16px;width:100%}
   body.toolpanel .panel > *:not(#pdfedit_panel){display:none!important}
+  /* Recognize text / Detect fields: their own right-hand panel */
+  #rx_panel{display:none}
+  body.rxpanel .panel > *:not(#rx_panel){display:none!important}
+  body.rxpanel #rx_panel{display:flex;flex-direction:column;gap:10px;padding:2px 2px 12px;min-height:100%}
+  #rx_panel .rxhead{display:flex;align-items:center;justify-content:space-between;padding:4px 0 10px;border-bottom:1px solid var(--line,#e3e6ee)}
+  #rx_panel .rxhead b{font-size:16px}
+  #rx_panel .rxx{border:0;background:none;font-size:18px;cursor:pointer;color:var(--text);padding:4px 8px;border-radius:6px}
+  #rx_panel .rxx:hover{background:var(--hover,rgba(0,0,0,.06))}
+  #rx_panel .rxart{width:100%;height:auto;border-radius:6px;margin-top:4px}
+  #rx_panel h4{margin:6px 0 0;font-size:15px}
+  #rx_panel p{margin:0;line-height:1.5;color:var(--muted,#555)}
+  #rx_panel .rxbusy{color:var(--text);font-style:italic}
+  #rx_panel .rxpages{font-size:13px}
+  #rx_panel .rxbtns{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}
+  #rx_panel .rxcount{color:#4b5bf5;font-weight:500}
+  #rx_panel .rxpage{font-size:13px;color:var(--muted,#666);margin-top:6px}
+  #rx_panel .rxrow{display:flex;align-items:center;justify-content:space-between;padding:8px 10px;border:1px solid transparent;border-radius:6px;background:var(--card2,rgba(0,0,0,.035));cursor:pointer}
+  #rx_panel .rxrow.on{border-color:#4b5bf5;background:var(--card,#fff)}
+  #rx_panel .rxdel{border:0;background:none;cursor:pointer;color:var(--text);padding:2px 4px;border-radius:4px;display:flex}
+  #rx_panel .rxdel:hover{background:rgba(225,29,72,.12);color:#e11d48}
+  #rx_panel .rxfoot{position:sticky;bottom:0;display:flex;flex-direction:column;gap:8px;padding-top:12px;margin-top:auto;background:var(--panel-bg,inherit)}
+  .pgov .pendfield{position:absolute;border:1.5px dashed #4b5bf5;background:rgba(75,91,245,.12);border-radius:2px;cursor:pointer;z-index:2}
+  .pgov .pendfield.focus{border-style:solid;background:rgba(75,91,245,.28);box-shadow:0 0 0 2px rgba(75,91,245,.35)}
   body.toolpanel #pdfedit_panel{display:block}
   body.toolpanel #pe_open,body.toolpanel #pe_recent,body.toolpanel #pe_toolgrid,body.toolpanel #pe_toolhead,body.toolpanel #pdfedit_panel>.panel-title,body.toolpanel #pdfedit_panel>.sub,body.toolpanel #pe_toolswrap>.actions{display:none!important}
   body.toolpanel #pe_toolswrap{margin-top:0;padding-top:0;border-top:0}
@@ -813,6 +836,7 @@
     <div class="toolrow" data-mode="edit">
       <button class="tb on" data-tool="select" title="Select, move and resize"><svg class="i" viewBox="0 0 20 20"><path d="M5 3l11 6.3-5 1.3L8.5 16z"/></svg><span class="tl">Select</span></button>
       <button class="tb" data-tool="edittext" title="Click any text in the PDF to change or remove it"><svg class="i" viewBox="0 0 20 20"><rect x="2.5" y="3" width="15" height="14" rx="1"/><path d="M6.5 7h7M10 7v7"/></svg><span class="tl">Edit Text</span></button>
+      <button class="tb" data-tool="recognize" title="Recognize text: check the text can be edited and searched, and read scanned pages (OCR) so every line can be changed"><svg class="i" viewBox="0 0 20 20"><path d="M3 6V3h3M14 3h3v3M17 14v3h-3M6 17H3v-3"/><path d="M6.5 7.5h7M10 7.5v6"/></svg><span class="tl">Recognize text</span></button>
       <button class="tb" data-tool="text" title="Add a text box"><svg class="i" viewBox="0 0 20 20"><path d="M4 5h12M10 5v11M7.5 16h5"/></svg><span class="tl">Add text</span></button>
       <div class="dd" data-dd="draw">
         <button class="tb" data-ddbtn="draw"><svg class="i" viewBox="0 0 20 20"><path d="M4 16l1-4 8.5-8.5 3 3L8 15z"/><path d="M12 5l3 3"/></svg><span class="tl" data-ddlabel>Draw</span><svg class="i car" viewBox="0 0 10 10"><path d="M2 4l3 3 3-3"/></svg></button>
@@ -847,6 +871,7 @@
       <button class="tb" data-tool="date" title="Add the date"><svg class="i" viewBox="0 0 20 20"><rect x="3.5" y="4.5" width="13" height="12" rx="1.5"/><path d="M3.5 8.5h13M7 3v3M13 3v3"/></svg><span class="tl">Date</span></button>
       <button class="tb" id="formcol_btn" title="Fill in the form as a list, side by side with the document"><svg class="i" viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="8" height="13" rx="1"/><path d="M13 5.5h5M13 9h5M13 12.5h5M13 16h3"/></svg><span class="tl">Form view</span></button>
       <button class="tb" data-tool="check" title="Tick or cross boxes"><svg class="i" viewBox="0 0 20 20"><path d="M4 10.5l4 4 8-9"/></svg><span class="tl">Tick</span></button>
+      <button class="tb" data-tool="detectpanel" title="Detect fields: find the blank lines, boxes and tick boxes to fill in, check them, then Apply"><svg class="i" viewBox="0 0 20 20"><path d="M3 6V3h3M14 3h3v3M17 14v3h-3M6 17H3v-3"/><rect x="6" y="8" width="8" height="4" rx="1"/></svg><span class="tl">Detect fields</span></button>
       <div class="dd" data-dd="field">
         <button class="tb" data-ddbtn="field"><svg class="i" viewBox="0 0 20 20"><rect x="2.5" y="6" width="15" height="8" rx="1.5"/><path d="M5.5 10h5"/></svg><span class="tl" data-ddlabel>Form fields</span><svg class="i car" viewBox="0 0 10 10"><path d="M2 4l3 3 3-3"/></svg></button>
         <div class="ddm"><button data-tool="field:text">▭ Text field</button><button data-tool="field:date">▭ Date field</button><button data-tool="field:check">☐ Checkbox field</button><button data-tool="field:sig">✒ Signature field</button><hr style="border:0;border-top:1px solid var(--line,#ddd);margin:4px 0"><button data-tool="detect">⌕ Find fields on this page</button><button data-tool="detectall">⌕ Find fields on all pages</button><hr style="border:0;border-top:1px solid var(--line,#ddd);margin:4px 0"><button data-tool="fillweb">🔗 Make a fill-in &amp; sign page</button></div>
@@ -908,6 +933,7 @@
       <div id="formcol_list"></div>
     </aside>
     <aside class="panel" id="panel">
+      <div id="rx_panel" aria-live="polite"></div>
       <div id="pdfedit_panel">
         <h1 class="panel-title">PDF tools</h1>
         <div class="sub">Drag pages to reorder; rotate, duplicate, delete or tick them, then pick a tool.</div>
@@ -1276,7 +1302,7 @@ jumps over the lazy dog</textarea>
 <div id="toast" role="status" aria-live="polite"></div>
 
 <script src="./rapid-ocr.js?v=2"></script>
-<script type="module" src="./app.js?v=110"></script>
+<script type="module" src="./app.js?v=111"></script>
 <script type="module" src="./convert.js?v=1"></script>
 <script type="module" src="./shell.js?v=17"></script>
 </body>

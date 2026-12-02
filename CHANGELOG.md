@@ -7,7 +7,11 @@ The same list is on the site at https://jcodomo.github.io/calligrapher2/changelo
 
 ## 2026-12-02
 
+### Editor
+- **Recognize text** (Edit & Annotate). A panel on the right tells you whether the document's text is ready to edit and search ("You can edit or search"). If pages are scans, Recognize text reads them on this device, and Edit text then changes any line in the closest matching font without moving anything around it. On a scanned sample form, 24 lines were read and all of them became editable.
+
 ### Forms & signing
+- **Detect fields** (Fill & Sign) now shows what it found before adding anything: the fields are drawn dashed on the page and listed on the right (Text field 1, Checkbox 2…), a row picks its field on the page, the bin leaves one out, and Apply changes adds them (one Undo takes them back) or Discard changes drops them. It finds blank lines, empty boxes to write in, bordered tick boxes and, new, the light-coloured squares many web-made forms use as tick boxes; it no longer mistakes letters like O or D, filled-in lines, ticked boxes, shaded headers or logos for fields. On a sample form it found all 13 fields with nothing extra, on the PDF and on a scan of it.
 - **Official signature and Official date** (Fill & Sign toolbar). Official signature writes the signer's name in your own Quickhand handwriting font: Cursive by default, with Cursive Fine, Regular, Fine, Bold, Upright, Loose and Narrow to pick from in the bar. The first time, "Your Name" is ready to type over, and the name is remembered for the next signature. It is a text box, so Fit box, Line up, layers and exact placing all work on it. Official date puts the document's signing date and time (12/02/2026 | 3:44 PM EST) in your Stamp Modern font, and keeps every date on the document the same.
 - **Your Quickhand and Stamp Modern fonts now load on the site.** They were listed among the date and signature fonts but their files had never been published, so they fell back to a plain script or serif font. They are now part of the site (sources: tools/fonts/build_font.py and build_signature_font.py) and in the font picker under Handwriting.
 - Saved dates are drawn once their font has loaded, on the same line as on screen (before, a date could be saved in a fallback font, and up to 2.6 pt lower than shown).

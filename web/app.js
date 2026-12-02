@@ -1463,7 +1463,7 @@ function renderTextBlocks(ov, pi, dispW, dispH) {
   const p = docPages[pi];
   getTextBlocks(pi).then(async (blocks) => {
     if (!ov.isConnected || edTool !== "edittext") return;
-    if (!blocks.length && pi === curPage) blocks = await getOcrBlocks(pi);   // a scan: read it
+    if (!blocks.length && (pi === curPage || ocrBlocks.has("ocr:" + p.key + ":" + p.rot))) blocks = await getOcrBlocks(pi);   // a scan: read it (or already read by Recognize text)
     if (!ov.isConnected || edTool !== "edittext") return;
     if (blocks.some(needsVisualMatch)) pageFontProfile(pi, blocks);   // learn and download this page's fonts in the background
     ov.querySelectorAll(".tblock").forEach((x) => x.remove());   // a second pass over the same page replaces the first
@@ -1971,24 +1971,33 @@ function focusInlineEdit(id) {
   const it = docItems.find((i) => i.id === id); if (!it || it.type !== "text") return;
   requestAnimationFrame(() => { const el = document.querySelector(`#ed_pages .ditem[data-id="${id}"]`); if (el) startInlineEdit(it, el); });
 }
-async function detectFormFields(all) {
-  if (!doc) return;
-  const list = all ? docPages.map((_, i) => i) : [curPage];
-  let made = 0;
+// ---- Detect fields: blank lines, empty boxes and checkboxes on the page become form fields. They are found
+// first (shown dashed on the page and listed on the right), then added with Apply, or dropped with Discard.
+let pendingFields = [];            // [{ id, pi, it }] found, not yet added
+let rxMode = null;                 // "recognize" | "detect" | null: which right-hand panel is open
+let rxFocus = null;                // id of the pending field picked in the list
+async function findFormFields(list) {
+  const found = [];
   for (const pi of list) {
     const p = await ensurePageImage(pi); if (!p || !p.img) continue;
     const W = 1200, H = Math.round(W * p.h / p.w);
     const c = document.createElement("canvas"); c.width = W; c.height = H;
     const cx = c.getContext("2d", { willReadFrequently: true }); cx.fillStyle = "#fff"; cx.fillRect(0, 0, W, H); cx.drawImage(p.img, 0, 0, W, H);
-    const px = cx.getImageData(0, 0, W, H).data, dark = new Uint8Array(W * H);
-    for (let i = 0; i < W * H; i++) dark[i] = (px[i * 4] * 0.3 + px[i * 4 + 1] * 0.59 + px[i * 4 + 2] * 0.11) < 140 ? 1 : 0;
-    const D = (x, y) => (x < 0 || y < 0 || x >= W || y >= H) ? 0 : dark[y * W + x];
-    const inkIn = (x0, y0, x1, y1) => { let n = 0, t = 0; for (let y = Math.max(0, y0); y < Math.min(H, y1); y++) for (let x = Math.max(0, x0); x < Math.min(W, x1); x++) { t++; n += dark[y * W + x]; } return t ? n / t : 1; };
-    // existing boxes on this page (ours and the PDF's own) are left alone
+    const px = cx.getImageData(0, 0, W, H).data, dark = new Uint8Array(W * H), tint = new Uint8Array(W * H), lum = new Float32Array(W * H);
+    for (let i = 0; i < W * H; i++) {
+      const r = px[i * 4], g = px[i * 4 + 1], b = px[i * 4 + 2], l = r * 0.3 + g * 0.59 + b * 0.11; lum[i] = l;
+      dark[i] = l < 140 ? 1 : 0;
+      tint[i] = l >= 140 && (l < 238 || Math.max(r, g, b) - Math.min(r, g, b) > 18) ? 1 : 0;   // a coloured or grey fill, not ink, not paper
+    }
+    const inkIn = (x0, y0, x1, y1, m = dark) => { let n = 0, t = 0; for (let y = Math.max(0, y0); y < Math.min(H, y1); y++) for (let x = Math.max(0, x0); x < Math.min(W, x1); x++) { t++; n += m[y * W + x]; } return t ? n / t : 1; };
+    // the page's own boxes, ours, and ones already found are left alone
     const taken = [...docItems.filter((it) => (it.page || 0) === pi && (it.isField || it.tbox)).map((it) => ({ x: it.nx * W, y: it.ny * H, w: it.nw * W, h: it.nw * W * it.ar })),
-      ...(p.fields || []).map((f) => ({ x: f.nx * W, y: f.ny * H, w: f.nw * W, h: f.nh * H }))];
+      ...(p.fields || []).map((f) => ({ x: f.nx * W, y: f.ny * H, w: f.nw * W, h: f.nh * H })),
+      ...pendingFields.filter((f) => f.pi === pi).map((f) => ({ x: f.it.nx * W, y: f.it.ny * H, w: f.it.nw * W, h: f.it.nw * W * f.it.ar }))];
     const free = (x, y, w, h) => !taken.some((t) => x < t.x + t.w && x + w > t.x && y < t.y + t.h && y + h > t.y);
-    const add = (o) => { taken.push(o.box); docItems.push({ ...o.it, id: "it" + itemSeq++, page: pi, opacity: 1, signer: activeSigner }); made++; };
+    const add = (box, it) => { taken.push(box); found.push({ id: "pf" + itemSeq++, pi, it: { ...it, nx: box.x / W, ny: box.y / H, nw: box.w / W, ar: box.h / box.w } }); };
+    const textField = (box) => add(box, { type: "text", isField: true, fieldKind: "text", label: "Text", text: "", font: 5 });
+    const checkField = (box) => add(box, { type: "text", isField: true, fieldKind: "check", label: "", checked: false, text: "", font: 5 });
     const lines = [], boxes = [];
     for (let y = 2; y < H - 2; y++) {
       let x = 0;
@@ -1996,25 +2005,35 @@ async function detectFormFields(all) {
         if (!dark[y * W + x]) { x++; continue; }
         let x1 = x; while (x1 < W && (dark[y * W + x1] || dark[y * W + x1 + 1])) x1++;
         const len = x1 - x;
-        if (len >= W * 0.06) {
-          // a thin rule: little ink 3 rows above and below along most of it
-          if (inkIn(x, y - 4, x1, y - 3) < 0.35 && inkIn(x, y + 4, x1, y + 5) < 0.35) lines.push({ x0: x, x1, y });
-        } else if (len >= 9 && len <= 30) boxes.push({ x0: x, x1, y });
+        if (len >= W * 0.06) { if (inkIn(x, y - 4, x1, y - 3) < 0.35 && inkIn(x, y + 4, x1, y + 5) < 0.35) lines.push({ x0: x, x1, y }); }
+        else if (len >= 9 && len <= 30) boxes.push({ x0: x, x1, y });
         x = x1 + 1;
       }
     }
-    // merge thick rules (several rows) into one
     lines.sort((a, b) => a.y - b.y || a.x0 - b.x0);
     const rules = [];
     for (const l of lines) { const r = rules.find((q) => Math.abs(q.x0 - l.x0) < 6 && Math.abs(q.x1 - l.x1) < 6 && l.y - q.y2 <= 2); if (r) r.y2 = l.y; else rules.push({ ...l, y2: l.y }); }
+    // 1. empty rectangles (a box to write in): a top and a bottom rule of the same width, sides inked, inside blank
+    const usedRule = new Set();
+    for (const a of rules) for (const b of rules) {
+      if (b === a || usedRule.has(b) || b.y - a.y2 < 14 || b.y - a.y2 > 48 || Math.abs(a.x0 - b.x0) > 4 || Math.abs(a.x1 - b.x1) > 4) continue;
+      const top = a.y2 + 1, bot = b.y - 1;
+      if (inkIn(a.x0, top, a.x0 + 3, bot) < 0.6 || inkIn(a.x1 - 3, top, a.x1, bot) < 0.6) continue;
+      const box = { x: a.x0 + 4, y: top + 2, w: a.x1 - a.x0 - 8, h: bot - top - 3 };
+      if (box.w < 30 || inkIn(box.x, box.y, box.x + box.w, box.y + box.h) > 0.02 || !free(box.x, box.y, box.w, box.h)) continue;
+      usedRule.add(a); usedRule.add(b); textField(box);
+    }
+    // 2. blank lines to write on: nothing written just above them
     for (const r of rules) {
-      if (r.y2 - r.y > 4) continue;
+      if (usedRule.has(r) || r.y2 - r.y > 4) continue;
       const fh = Math.round(Math.min(34, Math.max(18, (r.x1 - r.x0) * 0.12)));
       const top = r.y - fh, x0 = r.x0 + 2, w = r.x1 - r.x0 - 4;
-      if (top < 0 || inkIn(x0, top + 2, x0 + w, r.y - 2) > 0.02 || !free(x0, top, w, fh)) continue;   // already filled in, or text sits on it
-      add({ box: { x: x0, y: top, w, h: fh }, it: { type: "text", isField: true, fieldKind: "text", label: "Text", text: "", nx: x0 / W, ny: top / H, nw: w / W, ar: fh / w, font: 5 } });
+      if (top < 0 || inkIn(x0, top + 2, x0 + w, r.y - 2) > 0.02 || !free(x0, top, w, fh)) continue;
+      // a line that is the top of something (a table) is not a line to write on
+      if (rules.some((q) => q !== r && q.y > r.y2 + 2 && q.y - r.y2 < 50 && Math.abs(q.x0 - r.x0) < 4 && Math.abs(q.x1 - r.x1) < 4 && inkIn(r.x0, r.y2 + 1, r.x0 + 3, q.y) > 0.6)) continue;
+      textField({ x: x0, y: top, w, h: fh });
     }
-    // little empty squares: top edge, bottom edge the same width, both sides inked, inside blank
+    // 3. little empty squares with a dark border
     const seen = new Set();
     for (const b of boxes) {
       const L = b.x1 - b.x0, key = Math.round(b.x0 / 4) + ":" + Math.round(b.y / 4);
@@ -2024,12 +2043,136 @@ async function detectFormFields(all) {
       for (let d = -2; d <= 2 && !ok; d++) if (inkIn(b.x0 + 1, yb + d, b.x1 - 1, yb + d + 1) > 0.8) ok = true;
       if (!ok || inkIn(b.x0, b.y, b.x0 + 2, yb) < 0.7 || inkIn(b.x1 - 2, b.y, b.x1, yb) < 0.7) continue;
       if (inkIn(b.x0 + 3, b.y + 3, b.x1 - 3, yb - 3) > 0.08 || !free(b.x0, b.y, L, L)) continue;
+      // a real box, not a letter (O, D, B…): at least ~7 pt, and nothing written right against its sides
+      if (L < W * 0.0115) continue;
+      if (inkIn(b.x0 - 4, b.y + 2, b.x0 - 1, yb - 2) > 0.15 || inkIn(b.x1 + 1, b.y + 2, b.x1 + 4, yb - 2) > 0.15) continue;
       for (let dy = -1; dy <= L; dy++) seen.add(Math.round(b.x0 / 4) + ":" + Math.round((b.y + dy) / 4));
-      add({ box: { x: b.x0, y: b.y, w: L, h: L }, it: { type: "text", isField: true, fieldKind: "check", label: "", checked: false, text: "", nx: b.x0 / W, ny: b.y / H, nw: L / W, ar: 1, font: 5 } });
+      checkField({ x: b.x0, y: b.y, w: L, h: L });
+    }
+    // 4. little filled squares (a light colour, no border): the tick boxes of many web-made forms
+    const seenT = new Uint8Array(W * H);
+    for (let y = 2; y < H - 32; y++) for (let x = 2; x < W - 32; x++) {
+      const i = y * W + x; if (!tint[i] || seenT[i] || tint[i - 1] || tint[i - W]) continue;
+      let L = 0; while (x + L < W && tint[i + L]) L++;
+      if (L < W * 0.0115 || L > W * 0.034) continue;   // a tick box is about 7 to 20 pt (smaller: the soft edges of letters)
+      let Hh = 0; while (y + Hh < H && tint[(y + Hh) * W + x + (L >> 1)]) Hh++;
+      if (Math.abs(Hh - L) > Math.max(2, L * 0.15)) continue;
+      for (let yy = y; yy < y + Hh; yy++) for (let xx = x; xx < x + L; xx++) seenT[yy * W + xx] = 1;
+      if (inkIn(x, y, x + L, y + Hh, tint) < 0.92 || inkIn(x, y, x + L, y + Hh) > 0.02) continue;   // evenly filled, nothing written in it
+      // one even colour (not a photo or a shaded table cell edge)
+      let mn = 255, mx = 0; for (let yy = y + 1; yy < y + Hh - 1; yy += 2) for (let xx = x + 1; xx < x + L - 1; xx += 2) { const v = lum[yy * W + xx]; if (v < mn) mn = v; if (v > mx) mx = v; }
+      if (mx - mn > 18) continue;
+      // standing alone: paper around it (not part of a bigger shaded band)
+      const ring = (inkIn(x - 2, y - 2, x + L + 2, y, tint) + inkIn(x - 2, y + Hh, x + L + 2, y + Hh + 2, tint) + inkIn(x - 2, y, x, y + Hh, tint) + inkIn(x + L, y, x + L + 2, y + Hh, tint)) / 4;
+      const ringInk = (inkIn(x - 3, y - 3, x + L + 3, y) + inkIn(x - 3, y + Hh, x + L + 3, y + Hh + 3) + inkIn(x - 3, y, x, y + Hh) + inkIn(x + L, y, x + L + 3, y + Hh)) / 4;
+      if (ring > 0.25 || ringInk > 0.03 || !free(x, y, L, Hh)) continue;   // nothing written touching it (inside a letter or a word)
+      checkField({ x, y, w: L, h: Hh });
     }
   }
+  return found;
+}
+// the old menu commands: find and add straight away
+async function detectFormFields(all) {
+  if (!doc) return;
+  const f = await findFormFields(all ? docPages.map((_, i) => i) : [curPage]);
+  f.forEach((q) => docItems.push({ ...q.it, id: "it" + itemSeq++, page: q.pi, opacity: 1, signer: activeSigner }));
   selId = null; render();
-  toast(made ? `Added ${made} form field${made > 1 ? "s" : ""} — fill them in, or Save → editable PDF to keep them fillable.` : "No blank lines or empty boxes found to turn into fields.");
+  toast(f.length ? `Added ${f.length} form field${f.length > 1 ? "s" : ""} — fill them in, or Save → editable PDF to keep them fillable.` : "No blank lines or empty boxes found to turn into fields.");
+}
+const fieldName = (f, n) => (f.it.fieldKind === "check" ? "Checkbox " : "Text field ") + n;
+async function openDetectPanel() {
+  if (!doc) return;
+  rxMode = "detect"; rxFocus = null; showRx();
+  renderRx({ busy: "Looking for fields on " + (docPages.length === 1 ? "the page" : `all ${docPages.length} pages`) + "…" });
+  const found = await findFormFields(docPages.map((_, i) => i));
+  if (rxMode !== "detect") return;
+  pendingFields = found; render(); renderRx();
+}
+function applyPendingFields() {
+  const n = pendingFields.length; if (!n) return;
+  pendingFields.forEach((q) => docItems.push({ ...q.it, id: "it" + itemSeq++, page: q.pi, opacity: 1, signer: activeSigner }));
+  pendingFields = []; rxFocus = null; closeRx(true); selId = null; render();
+  toast(`Added ${n} form field${n > 1 ? "s" : ""}: click one to type in it or tick it. Save → Editable PDF keeps them fillable.`);
+}
+function pendingFieldEl(f, dispW, dispH) {
+  const el = document.createElement("div"); el.className = "pendfield" + (f.id === rxFocus ? " focus" : "") + (f.it.fieldKind === "check" ? " chk" : "");
+  el.dataset.pf = f.id; el.title = fieldName(f, pendingFields.indexOf(f) + 1);
+  el.style.cssText = `left:${f.it.nx * dispW}px;top:${f.it.ny * dispH}px;width:${f.it.nw * dispW}px;height:${f.it.nw * dispW * f.it.ar}px`;
+  el.onpointerdown = (e) => { e.preventDefault(); e.stopPropagation(); rxFocus = f.id; render(); renderRx(); const row = document.querySelector(`#rx_panel [data-pf="${f.id}"]`); if (row) row.scrollIntoView({ block: "nearest" }); };
+  return el;
+}
+// ---- Recognize text: is the text already there to edit and search? If pages are scans, read them (OCR), so
+// Edit Text works on every line, in a matching font, without moving anything around it.
+let rxPages = null;                // [{ pi, lines, scan, read }]
+async function openRecognizePanel() {
+  if (!doc) return;
+  rxMode = "recognize"; showRx(); renderRx({ busy: "Checking the text in this document…" });
+  rxPages = [];
+  for (let pi = 0; pi < docPages.length; pi++) {
+    const src = docSources[docPages[pi].src], b = src && src.kind === "pdf" ? await getTextBlocks(pi) : [];
+    const ck = "ocr:" + docPages[pi].key + ":" + docPages[pi].rot, read = ocrBlocks.has(ck) ? (await ocrBlocks.get(ck)).length : null;
+    rxPages.push({ pi, lines: b.length, scan: !b.length, read });
+  }
+  if (rxMode === "recognize") renderRx();
+}
+async function recognizeScans() {
+  const todo = rxPages.filter((p) => p.scan && p.read == null);
+  let k = 0;
+  for (const p of todo) {
+    if (rxMode !== "recognize") return;
+    renderRx({ busy: `Reading page ${p.pi + 1} (${++k} of ${todo.length})… the first time, the text reader is downloaded` });
+    p.read = (await getOcrBlocks(p.pi)).length;
+  }
+  renderRx(); render();
+}
+function showRx() { document.body.classList.add("rxpanel"); openSide(true); }
+function closeRx(keep) { rxMode = null; document.body.classList.remove("rxpanel"); if (!keep) { pendingFields = []; rxFocus = null; } render(); }
+const RX_ART = '<svg viewBox="0 0 120 90" class="rxart"><rect width="120" height="90" rx="6" fill="var(--rxbg,#dfe6ff)"/><rect x="40" y="14" width="38" height="52" rx="2" fill="#fff" stroke="#9ad6a4"/><circle cx="48" cy="22" r="3.5" fill="#d6d6d6"/><path d="M56 21h16M56 25h12M46 33h26M46 38h26M46 43h20M46 48h24M46 55h10M64 55h8" stroke="#8fd19a" stroke-width="2"/><circle cx="76" cy="64" r="7" fill="#59c06b"/><path d="M72.5 64l2.5 2.5 4.5-5" stroke="#fff" stroke-width="2" fill="none"/></svg>';
+function renderRx(o = {}) {
+  const host = $("rx_panel"); if (!host) return;
+  const head = (t) => `<div class="rxhead"><b>${t}</b><button class="rxx" title="Close">✕</button></div>`;
+  let h = "";
+  if (rxMode === "recognize") {
+    h = head("Recognize text") + RX_ART;
+    if (o.busy || !rxPages) h += `<p class="rxbusy">${escapeHTML(o.busy || "…")}</p>`;
+    else {
+      const scans = rxPages.filter((p) => p.scan), unread = scans.filter((p) => p.read == null), readN = scans.reduce((a, p) => a + (p.read || 0), 0);
+      if (!scans.length) h += `<h4>You can edit or search</h4><p>Text in this document is already recognized. Use "Edit text" to change any line in its own font (the lines around it stay where they are), or search it with Ctrl+F.</p>`;
+      else if (unread.length) h += `<h4>${scans.length === rxPages.length ? "This document is a scan" : `${scans.length} of ${rxPages.length} pages are scans`}</h4><p>Its text is a picture, so it can't be edited or searched yet. Recognize text reads it (on this device): then every line can be changed with Edit text, in the closest matching font, without moving anything around it.</p><p class="rxpages">Pages: ${scans.map((p) => p.pi + 1).join(", ")}</p>`;
+      else h += `<h4>Text recognized</h4><p>Read ${readN} line${readN === 1 ? "" : "s"} on ${scans.length} scanned page${scans.length === 1 ? "" : "s"}${rxPages.length > scans.length ? "; the other pages already had their text" : ""}. Click Edit text, then any line, to change it in the closest matching font.</p>`;
+      h += `<div class="rxbtns">${unread.length ? `<button class="btn primary" data-rx="ocr">Recognize text</button>` : ""}<button class="btn${unread.length ? "" : " primary"}" data-rx="edit">Edit text</button><button class="btn" data-rx="fields">Detect fields</button></div>`;
+    }
+  } else if (rxMode === "detect") {
+    h = head("Detect form fields") + RX_ART.replace('class="rxart"', 'class="rxart fields"');
+    if (o.busy) h += `<p class="rxbusy">${escapeHTML(o.busy)}</p>`;
+    else {
+      const n = pendingFields.length;
+      h += `<p class="rxcount">${n ? `<b>${n}</b> field${n === 1 ? "" : "s"} detected` : "No fields found"}</p>`;
+      if (!n) h += `<p>No blank lines, empty boxes or tick boxes were found. Add fields yourself with Form fields, or type anywhere with Add text.</p>`;
+      let last = -1, k = 0;
+      for (const f of pendingFields) {
+        if (f.pi !== last) { h += `<div class="rxpage">Page ${f.pi + 1}</div>`; last = f.pi; }
+        h += `<div class="rxrow${f.id === rxFocus ? " on" : ""}" data-pf="${f.id}"><span>${fieldName(f, ++k)}</span><button class="rxdel" data-del="${f.id}" title="Not a field: leave it out">${TRASH()}</button></div>`;
+      }
+      h += `<div class="rxfoot">${n ? `<button class="btn primary" data-rx="apply">Apply changes</button>` : ""}<button class="btn" data-rx="discard">${n ? "Discard changes" : "Close"}</button></div>`;
+    }
+  }
+  host.innerHTML = h;
+  host.querySelector(".rxx") && (host.querySelector(".rxx").onclick = () => closeRx());
+  host.querySelectorAll("[data-rx]").forEach((b) => b.onclick = () => {
+    const a = b.dataset.rx;
+    if (a === "ocr") recognizeScans();
+    else if (a === "edit") { closeRx(); setEdMode && edMode !== "edit" && setEdMode("edit"); setEdTool("edittext"); }
+    else if (a === "fields") openDetectPanel();
+    else if (a === "apply") applyPendingFields();
+    else if (a === "discard") closeRx();
+  });
+  host.querySelectorAll(".rxrow").forEach((r) => r.onclick = (e) => {
+    if (e.target.closest(".rxdel")) return;
+    rxFocus = r.dataset.pf; const f = pendingFields.find((q) => q.id === rxFocus); render(); renderRx();
+    if (f) { if (f.pi !== curPage) setCurPage(f.pi, true); requestAnimationFrame(() => { const el = document.querySelector(`#ed_pages .pendfield[data-pf="${f.id}"]`); if (el) el.scrollIntoView({ block: "center", behavior: "smooth" }); }); }
+  });
+  host.querySelectorAll(".rxdel").forEach((b) => b.onclick = () => { pendingFields = pendingFields.filter((q) => q.id !== b.dataset.del); if (rxFocus === b.dataset.del) rxFocus = null; render(); renderRx(); });
 }
 function addNoteItem(x, y) {
   if (!doc) return null;
@@ -2183,6 +2326,7 @@ function renderDoc() {
     docItems.forEach((it) => { if ((it.page || 0) === i && it.tedit && it.cover && !teditPristine(it)) ov.appendChild(coverEl(it, dispW, dispH)); });
     if (edTool === "edittext") renderTextBlocks(ov, i, dispW, dispH);
     docItems.forEach((it) => { if ((it.page || 0) === i) ov.appendChild(itemEl(it, dispW, dispH)); });
+    pendingFields.forEach((f) => { if (f.pi === i) ov.appendChild(pendingFieldEl(f, dispW, dispH)); });
     renderDraws(ov, dispW, dispH, i, false);
     renderWmMask(ov, i, dispW, dispH);
   });
@@ -2876,7 +3020,8 @@ function setEdTool(t) {
   if (t === "fonts") { setEdTool("select"); openFontScan(); return; }
   if (t === "fillweb") { setEdTool("select"); openFillWebDialog(); return; }
   if (t === "formview") { setEdTool("select"); setFormCol(true); return; }
-  if (t === "detect" || t === "detectall") { setEdTool("select"); detectFormFields(t === "detectall"); return; }
+  if (t === "detect" || t === "detectall" || t === "detectpanel") { setEdTool("select"); openDetectPanel(); return; }
+  if (t === "recognize") { setEdTool("select"); openRecognizePanel(); return; }
   edTool = t;
   if (edTool !== "select") { selId = null; selDraw = null; }
   if (t === "sig" || t === "handwrite") openSide(true);
@@ -6713,6 +6858,7 @@ function typingInField(e) { const t = e.target; return t && (t.isContentEditable
   window.__cal2HasDoc = () => !!doc;
   window.__cal2Layers = () => docItems.map((o) => ({ id: o.id, type: o.type, page: o.page || 0, tbox: !!o.tbox, nx: o.nx, ny: o.ny, nw: o.nw, ar: o.ar, fs: o.fs, base: o.tbox ? tboxBaseline(o, pageDispW(o.page || 0)) : null }));
   window.__cal2Baselines = (pi) => (textBlocksReady.get(docPages[pi].key + ":" + docPages[pi].rot) || []).map((b) => b.nb);
+  window.__cal2Pending = () => pendingFields.map((f) => ({ id: f.id, pi: f.pi, kind: f.it.fieldKind, nx: f.it.nx, ny: f.it.ny, nw: f.it.nw, nh: f.it.nw * f.it.ar * pageAspect(f.pi) }));
   window.__cal2Select = (id) => { selId = id; selDraw = null; render(); };
   window.__cal2SetItem = (id, props) => { const it = docItems.find((o) => o.id === id); if (it) { Object.assign(it, props); if (props.ff) ensureFont(props.ff); render(); } return !!it; };   // used by the tests
   window.__cal2OpenDocFile = (f) => openDocFile(f);
