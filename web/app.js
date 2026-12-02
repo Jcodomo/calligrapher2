@@ -1393,7 +1393,7 @@ function getTextBlocks(pi) {
     }
     return lines.map((L) => {
       const pfont = registerPdfFont(p.src, L.fontName, page);
-      return { str: L.str.replace(/\s+$/, ""), pfont, asc: L.asc, nx: L.x / vp.width, ny: (L.base - L.fs * L.asc) / vp.height, nw: Math.max(L.w, L.fs * 0.6) / vp.width, nh: L.fs * (L.asc - L.desc) / vp.height, fsN: L.fs / vp.width };
+      return { str: L.str.replace(/\s+$/, ""), pfont, asc: L.asc, nx: L.x / vp.width, ny: (L.base - L.fs * L.asc) / vp.height, nw: Math.max(L.w, L.fs * 0.6) / vp.width, nh: L.fs * (L.asc - L.desc) / vp.height, fsN: L.fs / vp.width, nb: L.base / vp.height };
     });
   })().catch(() => []));
   return textBlocks.get(ck);
@@ -2424,7 +2424,7 @@ function startTboxEdit(it, el, cx, cy) {
   };
   td.onpaste = (ev) => { ev.preventDefault(); const t = (ev.clipboardData || window.clipboardData).getData("text"); document.execCommand("insertText", false, it.tedit ? t.replace(/\s*\n\s*/g, " ") : t); };
   td.onblur = () => { td.removeAttribute("contenteditable"); editingId = null; render(); };
-  td.onkeydown = (ev) => { ev.stopPropagation(); if (ev.key === "Escape") td.blur(); if (ev.key === "Enter" && it.tedit) { ev.preventDefault(); td.blur(); } };
+  td.onkeydown = (ev) => { ev.stopPropagation(); if (ev.altKey && ev.key.startsWith("Arrow")) { ev.preventDefault(); nudgeItem(it, ev.key, ev.shiftKey); return; } if (ev.key === "Escape") td.blur(); if (ev.key === "Enter" && it.tedit) { ev.preventDefault(); td.blur(); } };
 }
 function startInlineEdit(it, el) {
   const td = el.querySelector(".dtext"); if (!td) return;
@@ -2433,12 +2433,39 @@ function startInlineEdit(it, el) {
   const r = document.createRange(); r.selectNodeContents(td); sel.addRange(r);
   td.oninput = () => { it.text = td.textContent; };
   td.onblur = () => { it.text = td.textContent; td.removeAttribute("contenteditable"); render(); };
-  td.onkeydown = (ev) => { ev.stopPropagation(); if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); td.blur(); } if (ev.key === "Escape") td.blur(); };
+  td.onkeydown = (ev) => { ev.stopPropagation(); if (ev.altKey && ev.key.startsWith("Arrow")) { ev.preventDefault(); nudgeItem(it, ev.key, ev.shiftKey); return; } if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); td.blur(); } if (ev.key === "Escape") td.blur(); };
 }
 // ---- alignment guides: while an object is dragged, a faint line shows when its edges or centre line up
 // with another object, a line of the page's text or the middle of the page, and it snaps there.
 // Hold Alt to move freely. The lines go away when the object is let go.
 const textBlocksReady = new Map();   // page key:rot -> blocks (filled as pages' text is read)
+function tboxBaseline(it, dispW) {
+  const f = tboxFont(it), fsPx = it.fs * dispW;
+  if (it.tedit) return (it.asc || 0.86) * fsPx;
+  return fsPx * TB_PAD + domBaselineEm(f, it.lh || 1.2, fsPx) * fsPx;
+}
+// where the browser really puts the first baseline in a line box (in em, from the line's top), measured once per
+// font, line spacing and size (the browser rounds a font's ascent / descent at small sizes, so it is measured at
+// the size it is shown at): the font's own numbers are often a little off from what is drawn
+const baselineCache = new Map();
+function domBaselineEm(f, lh, px) {
+  px = Math.max(2, Math.round((px || 100) * 8) / 8);
+  const key = `${f.style}|${f.weight}|${f.css}|${lh}|${px}`, hit = baselineCache.get(key); if (hit != null) return hit;
+  const d = document.createElement("div"), m = document.createElement("span");
+  d.style.cssText = `position:absolute;left:-9999px;top:0;visibility:hidden;font-family:${f.css};font-size:${px}px;font-weight:${f.weight};font-style:${f.style};line-height:${lh};padding:0;white-space:pre`;
+  d.textContent = "Hg"; m.style.cssText = "display:inline-block;width:0;height:0;vertical-align:baseline"; d.appendChild(m); document.body.appendChild(d);
+  const v = (m.getBoundingClientRect().top - d.getBoundingClientRect().top) / px; d.remove();
+  let ready = false; try { ready = document.fonts.check(`${f.style} ${f.weight} 100px ${f.css}`, "Hg"); } catch (_) {}
+  if (ready) baselineCache.set(key, v);
+  return v;
+}
+// the page's text lines and the other text boxes, as baselines in px (for lining words up)
+function pageBaselines(it, dispW, dispH) {
+  const out = [], p = docPages[it.page || 0];
+  if (p) { const bl = textBlocksReady.get(p.key + ":" + p.rot); if (bl) for (const b of bl) if (b.nb != null) out.push({ y: b.nb * dispH, x0: b.nx * dispW, x1: (b.nx + b.nw) * dispW }); }
+  for (const o of docItems) if (o !== it && o.tbox && (o.page || 0) === (it.page || 0) && (o.text || "").trim() && !teditPristine(o)) out.push({ y: o.ny * dispH + tboxBaseline(o, dispW), x0: o.nx * dispW, x1: (o.nx + o.nw) * dispW });
+  return out;
+}
 function snapTargets(it, el, dispW, dispH) {
   const xs = [dispW / 2], ys = [dispH / 2], ov = el.parentNode;
   if (ov) for (const o of ov.querySelectorAll(".ditem")) {
@@ -2452,16 +2479,24 @@ function snapTargets(it, el, dispW, dispH) {
     if (bl) for (const b of bl) { xs.push(b.nx * dispW, (b.nx + b.nw) * dispW); ys.push(b.ny * dispH, (b.ny + b.nh) * dispH); }
     else if (docSources[p.src] && docSources[p.src].kind === "pdf") getTextBlocks(it.page || 0).then((v) => { textBlocksReady.set(ck, v || []); }).catch(() => {});
   }
-  return { xs, ys };
+  return { xs, ys, bases: it.tbox ? pageBaselines(it, dispW, dispH) : [] };
 }
 function snapMove(it, el, tg, dispW, dispH, guides) {
   const T = 5, w = el.offsetWidth, h = el.offsetHeight, x = it.nx * dispW, y = it.ny * dispH;
   const best = (edges, targets) => { let bd = T + 1, off = 0, at = null; for (const [e, k] of edges) for (const t of targets) { const d = Math.abs(t - e); if (d < bd) { bd = d; off = t - e; at = t; } } return at == null ? null : { off, at }; };
   const sx = best([[x, 0], [x + w / 2, 1], [x + w, 2]], tg.xs), sy = best([[y, 0], [y + h / 2, 1], [y + h, 2]], tg.ys);
+  // a text box's words line up with the page's text (and other text boxes) first: baseline on baseline
+  let sb = null;
+  if (it.tbox && tg.bases && tg.bases.length) {
+    const myB = y + tboxBaseline(it, dispW), near = tg.bases.filter((b) => b.x1 > x - dispW * 0.5 && b.x0 < x + w + dispW * 0.5);
+    for (const b of near) { const d = Math.abs(b.y - myB); if (d <= 7 && (!sb || d < sb.d)) sb = { d, off: b.y - myB, at: b.y }; }
+  }
   if (sx) it.nx = (x + sx.off) / dispW;
-  if (sy) it.ny = (y + sy.off) / dispH;
+  if (sb) it.ny = (y + sb.off) / dispH;
+  else if (sy) it.ny = (y + sy.off) / dispH;
   guides.v.style.display = sx ? "" : "none"; if (sx) guides.v.style.left = Math.round(sx.at) + "px";
-  guides.h.style.display = sy ? "" : "none"; if (sy) guides.h.style.top = Math.round(sy.at) + "px";
+  const gy = sb || sy; guides.h.style.display = gy ? "" : "none"; if (gy) guides.h.style.top = Math.round(gy.at) + "px";
+  guides.h.classList.toggle("base", !!sb);
 }
 function startMove(it, el, e, dispW, dispH, wasSel, fromGrip) {
   try { el.setPointerCapture(e.pointerId); } catch (_) {}
@@ -2484,7 +2519,8 @@ function startMove(it, el, e, dispW, dispH, wasSel, fromGrip) {
     const far = canHop ? 4 : 0;   // free to leave the page while over another one
     it.nx = Math.max(-0.1 - far, Math.min(0.98 + far, ox + (ev.clientX - sx) / dispW));
     it.ny = Math.max(-0.1 - far, Math.min(0.98 + far, oy + (ev.clientY - sy) / dispH));
-    if (guides) { if (ev.altKey) guides.v.style.display = guides.h.style.display = "none"; else snapMove(it, el, tg, dispW, dispH, guides); }
+    // small moves go exactly where you put them: guides only snap on longer drags (and never with Alt, or with Snap off)
+    if (guides) { if (ev.altKey || TD.snap === false || Math.hypot(ev.clientX - sx, ev.clientY - sy) < 16) guides.v.style.display = guides.h.style.display = "none"; else snapMove(it, el, tg, dispW, dispH, guides); }
     el.style.left = it.nx * dispW + "px"; el.style.top = it.ny * dispH + "px";
   };
   const up = (ev) => {
@@ -3024,6 +3060,38 @@ function shapeUnderSomething(it) {
   const i = docItems.indexOf(it), r = itemRect(it), pg = it.page || 0;
   return docItems.some((o, k) => k > i && (o.page || 0) === pg && o.type !== "note" && !(o.tedit && teditPristine(o)) && rectsMeet(r, itemRect(o)));
 }
+// move an object by one screen pixel (10 with Shift) without redrawing the page, so typing in it carries on
+function nudgeItem(it, key, big) {
+  const step = (big ? 10 : 1) / pageDispW(it.page || 0), asp = pageAspect(it.page || 0);
+  if (key === "ArrowLeft") it.nx -= step; else if (key === "ArrowRight") it.nx += step;
+  else if (key === "ArrowUp") it.ny -= step * asp; else if (key === "ArrowDown") it.ny += step * asp; else return;
+  const el = document.querySelector(`#ed_pages .ditem[data-id="${it.id}"]`);
+  if (el && el.parentNode) { el.style.left = it.nx * el.parentNode.clientWidth + "px"; el.style.top = it.ny * el.parentNode.clientHeight + "px"; syncPosBoxes(it); scheduleSnapshot(); }
+  else render();
+}
+// exact position and size, in points from the page's top-left corner
+function syncPosBoxes(it) {
+  const c = document.querySelector("#props .poscell"); if (!c || c.dataset.id !== it.id) return;
+  const v = posValues(it); c.querySelectorAll("input.numbox").forEach((n, k) => { if (document.activeElement !== n) n.value = String(v[k]); });
+}
+function posValues(it) {
+  const pw = pagePts(it.page || 0), ph = pw / pageAspect(it.page || 0), r1 = (v) => Math.round(v * 10) / 10;
+  return [r1(it.nx * pw), r1(it.ny * ph), r1(it.nw * pw), r1(it.nw * it.ar * pw)];
+}
+function posCell(it) {
+  const pw = pagePts(it.page || 0), ph = pw / pageAspect(it.page || 0), [x, y, w, h] = posValues(it), free = isFreeAspect(it) || it.type === "sigblock";
+  const set = (k) => (v) => {
+    if (k === 0) it.nx = v / pw; else if (k === 1) it.ny = v / ph;
+    else if (k === 2) { v = Math.max(1, v); if (free) it.nw = v / pw; else it.nw = v / pw; }
+    else { v = Math.max(1, v); if (free || it.tbox) { it.ar = v / (it.nw * pw); if (it.tbox) it.fixedH = true; } else it.nw = v / pw / it.ar; }
+    render(); syncPosBoxes(it);
+  };
+  const c = pcell(mk("span", { title: "From the left edge of the page (pt)" }, "X"), numBox(x, -9999, 9999, 0.5, set(0), "Left (pt)"), mk("span", { title: "From the top of the page (pt)" }, "Y"), numBox(y, -9999, 9999, 0.5, set(1), "Top (pt)"),
+    mk("span", { title: "Width (pt)" }, "W"), numBox(w, 1, 9999, 0.5, set(2), "Width (pt)"), mk("span", { title: "Height (pt)" }, "H"), numBox(h, 1, 9999, 0.5, set(3), "Height (pt)"),
+    pbtn(TD.snap === false ? "Snap off" : "Snap on", TD.snap !== false, () => { TD.snap = TD.snap === false; propsSig = ""; renderProps(); toast(TD.snap ? "Objects snap to lines of text and other objects on longer drags (hold Alt to move freely)." : "Snapping is off: objects go exactly where you drag them."); }, "Line objects up with the page's text and other objects while dragging"));
+  c.classList.add("poscell"); c.dataset.id = it.id;
+  return c;
+}
 function moveLayer(it, how) {
   const i = docItems.indexOf(it); if (i < 0) return;
   const pg = it.page || 0, same = (o) => o !== it && (o.page || 0) === pg && !(o.tedit && teditPristine(o));
@@ -3060,10 +3128,22 @@ function tightenTextBox(it) {
   td.style.whiteSpace = ws; td.style.width = ""; td.style.minHeight = mh;
   it.nw = w / ovW; it.ar = h / w; it.fixedH = false; render();
 }
+async function lineUpBaseline(it) {
+  const pi = it.page || 0, p = docPages[pi], el = document.querySelector(`#ed_pages .ditem[data-id="${it.id}"]`); if (!el || !p) return;
+  const ov = el.parentNode, dispW = ov.clientWidth, dispH = ov.clientHeight;
+  if (docSources[p.src] && docSources[p.src].kind === "pdf" && !textBlocksReady.has(p.key + ":" + p.rot)) textBlocksReady.set(p.key + ":" + p.rot, (await getTextBlocks(pi)) || []);
+  const myB = it.ny * dispH + tboxBaseline(it, dispW), x = it.nx * dispW, w = it.nw * dispW, lineH = it.fs * dispW * 1.6;
+  // lines level with the box (beside it, or overlapping it) win over ones further off
+  const cand = pageBaselines(it, dispW, dispH).map((b) => ({ ...b, d: Math.abs(b.y - myB), side: b.x1 > x - dispW * 0.6 && b.x0 < x + w + dispW * 0.6 })).filter((b) => b.side && b.d <= lineH * 1.5).sort((a, b) => a.d - b.d);
+  if (!cand.length) { toast("No line of text level with this box to line up with - drag it next to one first."); return; }
+  it.ny += (cand[0].y - myB) / dispH; render();
+  toast(cand[0].d < 0.5 ? "Already lined up with the text beside it." : `Lined up with the text beside it (moved ${(cand[0].y - myB > 0 ? "down " : "up ") + Math.abs(cand[0].y - myB).toFixed(1)}px).`);
+}
 function layerButtons(it) {
   const out = [pbtn(ICON_FWD, false, (e) => moveLayer(it, e.shiftKey ? "top" : "up"), "Bring forward (Shift-click: to the very top) - Ctrl+]"),
     pbtn(ICON_BACK, false, (e) => moveLayer(it, e.shiftKey ? "bottom" : "down"), "Send backward (Shift-click: to the very bottom) - Ctrl+["),
     pbtn(ICON_BGBOX, false, () => addBackgroundBox(it), "Add a background box behind it (covers what is under it)")];
+  if (it.tbox) out.unshift(pbtn("⎁ Line up", false, () => lineUpBaseline(it), "Move the box up or down so its words sit on the same line as the text beside it"));
   if (it.tbox && !it.tedit) out.unshift(pbtn(ICON_TIGHT + " Fit box", false, () => tightenTextBox(it), "Auto fit: the box shrinks or grows to sit tight around its text (or double-click a resize dot)"));
   return out;
 }
@@ -3075,7 +3155,7 @@ function renderProps() {
   propsSig = sig;
   host.innerHTML = "";
   const add = (c) => host.appendChild(c);
-  const dupDel = () => { const c = pcell(pbtn(ICON_DUP, false, duplicateSelection, "Duplicate")); if (it) layerButtons(it).forEach((b) => c.append(b)); return c; };
+  const dupDel = () => { const c = pcell(pbtn(ICON_DUP, false, duplicateSelection, "Duplicate")); if (!it) return c; layerButtons(it).forEach((b) => c.append(b)); const fr = document.createDocumentFragment(); fr.append(c, posCell(it)); return fr; };
   if (edMode === "organize") { add(mk("div", { className: "phint" }, "Drag pages to reorder · click to select (Ctrl/Shift for several) · double-click to open a page · drop files to add them")); return; }
   if (edMode === "convert" && !it && !d) { add(mk("div", { className: "phint" }, "Pick a tool above. It works on the document as you see it; results that change the document update it here (Ctrl+Z undoes).")); return; }
   if (it && it.tbox) {
@@ -3701,7 +3781,8 @@ async function drawDocItemToCtx(ctx, it, W, H, res) {
       const lh = fsPx * (it.lh || 1.2), lines = wrapLines(ctx, disp, Math.max(4, w - pad * 2));
       ctx.textAlign = it.align === "center" ? "center" : it.align === "right" ? "right" : "left";
       const lx = it.align === "center" ? x + w / 2 : it.align === "right" ? x + w - pad : x + pad;
-      lines.forEach((ln, i) => ctx.fillText(ln, lx, y + pad + i * lh + (lh - fsPx) / 2 + fsPx * 0.82));
+      const b0 = pad + domBaselineEm(f, it.lh || 1.2, it.fs * pageDispW(it.page || 0)) * fsPx;   // the baseline the browser draws on screen
+      lines.forEach((ln, i) => ctx.fillText(ln, lx, y + b0 + i * lh));
       ctx.textAlign = "left";
     }
     try { ctx.letterSpacing = "0px"; } catch (_) {}
@@ -6532,11 +6613,7 @@ function typingInField(e) { const t = e.target; return t && (t.isContentEditable
     if (e.key === "PageUp" || (viewSingle && e.key === "ArrowLeft" && !selId)) { e.preventDefault(); setCurPage(curPage - 1, true); return; }
     const it = selectedItem();
     if (it && e.key.startsWith("Arrow")) {
-      e.preventDefault();
-      const step = (e.shiftKey ? 10 : 1) / pageDispW(it.page || 0), asp = pageAspect(it.page || 0);
-      if (e.key === "ArrowLeft") it.nx -= step; if (e.key === "ArrowRight") it.nx += step;
-      if (e.key === "ArrowUp") it.ny -= step * asp; if (e.key === "ArrowDown") it.ny += step * asp;
-      render();
+      e.preventDefault(); nudgeItem(it, e.key, e.shiftKey);
     }
   });
   const stageEl = $("stage"), panelEl = $("panel");
@@ -6579,7 +6656,8 @@ function typingInField(e) { const t = e.target; return t && (t.isContentEditable
   });
   window.__cal2SetWork = setWorkMode;
   window.__cal2HasDoc = () => !!doc;
-  window.__cal2Layers = () => docItems.map((o) => ({ id: o.id, type: o.type, page: o.page || 0, tbox: !!o.tbox, nw: o.nw, ar: o.ar }));
+  window.__cal2Layers = () => docItems.map((o) => ({ id: o.id, type: o.type, page: o.page || 0, tbox: !!o.tbox, nx: o.nx, ny: o.ny, nw: o.nw, ar: o.ar, fs: o.fs, base: o.tbox ? tboxBaseline(o, pageDispW(o.page || 0)) : null }));
+  window.__cal2Baselines = (pi) => (textBlocksReady.get(docPages[pi].key + ":" + docPages[pi].rot) || []).map((b) => b.nb);
   window.__cal2Select = (id) => { selId = id; selDraw = null; render(); };
   window.__cal2OpenDocFile = (f) => openDocFile(f);
   window.__cal2OpenDocBytes = (u8, name, kind) => openDocBytes(u8, name, kind);
