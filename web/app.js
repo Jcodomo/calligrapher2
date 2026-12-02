@@ -2192,9 +2192,9 @@ function fitTextBoxes() {
     const td = el.querySelector(".tbtext"); if (!td) return;
     const ovW = el.parentNode.clientWidth || 1;
     if (it.tedit && td.scrollWidth > el.clientWidth + 1) { el.style.width = td.scrollWidth + "px"; it.nw = td.scrollWidth / ovW; it.ar = el.clientHeight / td.scrollWidth; }
-    if (td.scrollHeight > el.clientHeight + 1) { el.style.height = td.scrollHeight + "px"; it.ar = td.scrollHeight / el.clientWidth; }
+    if (td.scrollHeight > el.clientHeight + 1 && !it.fixedH) { el.style.height = td.scrollHeight + "px"; it.ar = td.scrollHeight / el.clientWidth; }
     // an edited line that now runs past the page edge is marked, and the first time you are told how to fix it
-    const over = it.tedit && it.nx + it.nw > 0.995;
+    const over = !!it.tedit && it.nx + it.nw > 0.995;
     el.classList.toggle("tover", over);
     if (over && !overWarned.has(it.id)) { overWarned.add(it.id); toast("This line is now longer than the page. Press ⤢ Fit to size it to the original line, or shorten it."); }
   });
@@ -2367,6 +2367,7 @@ function itemEl(it, dispW, dispH) {
     corners.forEach((corner) => {
       const hd = document.createElement("div"); hd.className = "dhandle " + corner;
       hd.onpointerdown = (e) => { e.preventDefault(); e.stopPropagation(); startResize(it, el, corner, e, dispW, dispH); };
+      if (it.tbox && !it.tedit) hd.ondblclick = (e) => { e.preventDefault(); e.stopPropagation(); tightenTextBox(docItems.find((x) => x.id === it.id) || it); };
       el.appendChild(hd);
     });
     if (it.tbox) {
@@ -2418,7 +2419,7 @@ function startTboxEdit(it, el, cx, cy) {
     if (it.tedit) syncPristineEl(it, el, td);
     const ovW = el.parentNode ? el.parentNode.clientWidth : 1;
     if (it.tedit && td.scrollWidth > el.clientWidth + 1) { el.style.width = td.scrollWidth + "px"; it.nw = td.scrollWidth / ovW; }
-    if (td.scrollHeight > el.clientHeight + 1) { el.style.height = td.scrollHeight + "px"; }
+    if (td.scrollHeight > el.clientHeight + 1) { el.style.height = td.scrollHeight + "px"; it.fixedH = false; }
     it.ar = el.clientHeight / el.clientWidth;
   };
   td.onpaste = (ev) => { ev.preventDefault(); const t = (ev.clipboardData || window.clipboardData).getData("text"); document.execCommand("insertText", false, it.tedit ? t.replace(/\s*\n\s*/g, " ") : t); };
@@ -2533,7 +2534,11 @@ function startResize(it, el, corner, e, dispW, dispH) {
     let w = ow, h = oh;
     if (free) { if (horiz) w = Math.max(3, ow + dx); if (vert) h = Math.max(3, oh + dy); }
     else { const s = Math.max((ow + dx) / ow, (oh + dy) / oh, 3 / ow); w = ow * s; h = w * it.ar; }
-    if (it.tbox) { const td = el.querySelector(".tbtext"); el.style.width = w + "px"; if (td && td.scrollHeight > h) h = td.scrollHeight; }
+    if (it.tbox) {
+      const td = el.querySelector(".tbtext"); el.style.width = w + "px";
+      if (td && !it.tedit) { if (vert) it.fixedH = td.scrollHeight > h + 1; else if (!it.fixedH && td.scrollHeight > h) h = td.scrollHeight; }
+      else if (td && td.scrollHeight > h) h = td.scrollHeight;
+    }
     it.nw = w / dispW; if (free) it.ar = h / w;
     const nx = west ? ox + (ow - w) : ox, ny = north ? oy + (oh - h) : oy;
     it.nx = nx / dispW; it.ny = ny / dispH;
@@ -3053,13 +3058,13 @@ function tightenTextBox(it) {
   td.style.whiteSpace = "pre"; td.style.width = "max-content"; td.style.minHeight = "0";
   const w = Math.ceil(td.offsetWidth) + 1, h = Math.ceil(td.offsetHeight);
   td.style.whiteSpace = ws; td.style.width = ""; td.style.minHeight = mh;
-  it.nw = w / ovW; it.ar = h / w; render();
+  it.nw = w / ovW; it.ar = h / w; it.fixedH = false; render();
 }
 function layerButtons(it) {
   const out = [pbtn(ICON_FWD, false, (e) => moveLayer(it, e.shiftKey ? "top" : "up"), "Bring forward (Shift-click: to the very top) - Ctrl+]"),
     pbtn(ICON_BACK, false, (e) => moveLayer(it, e.shiftKey ? "bottom" : "down"), "Send backward (Shift-click: to the very bottom) - Ctrl+["),
     pbtn(ICON_BGBOX, false, () => addBackgroundBox(it), "Add a background box behind it (covers what is under it)")];
-  if (it.tbox && !it.tedit) out.push(pbtn(ICON_TIGHT, false, () => tightenTextBox(it), "Shrink the box to fit tight around the text"));
+  if (it.tbox && !it.tedit) out.unshift(pbtn(ICON_TIGHT + " Fit box", false, () => tightenTextBox(it), "Auto fit: the box shrinks or grows to sit tight around its text (or double-click a resize dot)"));
   return out;
 }
 function renderProps() {

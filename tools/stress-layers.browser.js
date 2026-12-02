@@ -1,5 +1,6 @@
 // Layers and tight text boxes: layer order (forward / backward / Ctrl+] [), a background box behind an object,
-// Tight fit, boxes down to 3px, dragging a text box by its frame, and saving (flat and editable) with a shape under text.
+// Fit box (auto fit, also double-click a resize dot), boxes down to 3px and shorter than their text, dragging a text box
+// by its frame, and saving (flat and editable) with a shape under text.
 // Needs web/_t/enc/plain.pdf (tools/locked-pdfs/make-base.browser.js). Run as an async function body in the app page.
 for (let i = 0; i < 80 && !window.__cal2AppReady; i++) await new Promise((r) => setTimeout(r, 250));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -26,7 +27,7 @@ ok(hBox < fsPx * 1.45, `new text box is one tight line tall (${hBox}px for ${fsP
 // tight fit
 window.__cal2Select(text.id); await sleep(150);
 const btn = (t) => [...document.querySelectorAll("#props .pbtn")].find((b) => b.title.startsWith(t));
-const w0 = tel().offsetWidth; btn("Shrink the box").click(); await sleep(200);
+const w0 = tel().offsetWidth; btn("Auto fit").click(); await sleep(200);
 const td = tel().querySelector(".tbtext");
 ok(tel().offsetWidth < w0 && td.scrollWidth <= tel().offsetWidth + 1 && td.scrollHeight <= tel().offsetHeight + 1, `Tight shrinks the box to its words (${w0} -> ${tel().offsetWidth}px), text still fits`);
 // send backward: text goes under the rectangle
@@ -59,8 +60,27 @@ ts.dispatchEvent(new PointerEvent("pointerdown", { clientX: q.left + 4, clientY:
 tel().dispatchEvent(new PointerEvent("pointermove", { clientX: q.left - tw0 + 6, clientY: q.top + 4, bubbles: true, pointerId: 3, buttons: 1 }));
 tel().dispatchEvent(new PointerEvent("pointerup", { clientX: q.left - tw0 + 6, clientY: q.top + 4, bubbles: true, pointerId: 3 })); await sleep(250);
 ok(tel().offsetWidth <= 8, `a text box can be squeezed to ${tel().offsetWidth}px wide`);
+// shrink a text box's height well below its text: it keeps that size (no snapping back), then Fit box restores it
+window.__cal2Select(text.id); await sleep(100); btn("Auto fit").click(); await sleep(200);
+const fitH = tel().offsetHeight, fitW = tel().offsetWidth;
+{ const hs = tel().querySelector(".dhandle.se") || tel().querySelector(".dhandle.s"), p = hs.getBoundingClientRect();
+  hs.dispatchEvent(new PointerEvent("pointerdown", { clientX: p.left + 3, clientY: p.top + 3, bubbles: true, pointerId: 5, buttons: 1 }));
+  tel().dispatchEvent(new PointerEvent("pointermove", { clientX: p.left + 3, clientY: p.top + 3 - fitH + 4, bubbles: true, pointerId: 5, buttons: 1 }));
+  tel().dispatchEvent(new PointerEvent("pointerup", { clientX: p.left + 3, clientY: p.top + 3 - fitH + 4, bubbles: true, pointerId: 5 })); await sleep(300); }
+ok(tel().offsetHeight <= 6, `a text box can be made shorter than its text (${fitH} -> ${tel().offsetHeight}px) and stays that way`);
+window.__cal2Select(null); await sleep(150); window.__cal2Select(text.id); await sleep(200);
+ok(tel().offsetHeight <= 6, "it keeps its small size after the page is drawn again");
+btn("Auto fit").click(); await sleep(200);
+ok(Math.abs(tel().offsetHeight - fitH) <= 1 && Math.abs(tel().offsetWidth - fitW) <= 1, `Fit box puts it back tight around its text (${tel().offsetWidth}x${tel().offsetHeight})`);
+// double-click a resize dot: same auto fit
+{ const hs = tel().querySelector(".dhandle.se"), p = hs.getBoundingClientRect();
+  hs.dispatchEvent(new PointerEvent("pointerdown", { clientX: p.left + 3, clientY: p.top + 3, bubbles: true, pointerId: 6, buttons: 1 }));
+  tel().dispatchEvent(new PointerEvent("pointermove", { clientX: p.left + 120, clientY: p.top + 80, bubbles: true, pointerId: 6, buttons: 1 }));
+  tel().dispatchEvent(new PointerEvent("pointerup", { clientX: p.left + 120, clientY: p.top + 80, bubbles: true, pointerId: 6 })); await sleep(250); }
+const big = tel().offsetWidth; tel().querySelector(".dhandle.se").dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); await sleep(200);
+ok(big > fitW + 50 && Math.abs(tel().offsetWidth - fitW) <= 1, `double-clicking a resize dot auto fits (${big} -> ${tel().offsetWidth}px)`);
 // frame drag moves a text box while typing in it
-window.__cal2Select(text.id); await sleep(100); btn("Shrink the box").click(); await sleep(200);
+window.__cal2Select(text.id); await sleep(100); btn("Auto fit").click(); await sleep(200);
 const el2 = tel(); const x0 = el2.offsetLeft; const rr = el2.getBoundingClientRect();
 const hit = document.elementFromPoint(rr.left + rr.width / 2, rr.top - 3);
 ok(hit === el2, "the band just outside a selected text box grabs the box (" + (hit && hit.className) + ")");
