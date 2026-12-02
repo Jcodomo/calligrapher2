@@ -2291,8 +2291,10 @@ function cssFontMetrics(f) {
 }
 // Edited PDF text: one line exactly as tall as the font, moved so its baseline lands on the original one.
 function teditLine(it, f, fsPx) {
-  const m = cssFontMetrics(f);
-  return { lh: (m.a + m.d) * fsPx, dy: ((it.asc || 0.86) - m.a) * fsPx };
+  // the shift is measured from where the browser really draws the baseline at this size (it rounds the font's
+  // ascent at small sizes, which put edited lines ~0.7 px above the PDF's line on screen, though not in the saved file)
+  const m = cssFontMetrics(f), lhEm = m.a + m.d;
+  return { lh: lhEm * fsPx, dy: ((it.asc || 0.86) - domBaselineEm(f, lhEm, fsPx)) * fsPx };
 }
 function shapeSVG(it, w, h) {
   const sw = it.color === "none" ? 0 : Math.max(1, (it.sw || 3 / REF_W) * (w / it.nw)), fill = it.fill && it.fill !== "none" ? it.fill : "none", c = it.color === "none" ? "none" : itemColor(it);
@@ -6659,6 +6661,7 @@ function typingInField(e) { const t = e.target; return t && (t.isContentEditable
   window.__cal2Layers = () => docItems.map((o) => ({ id: o.id, type: o.type, page: o.page || 0, tbox: !!o.tbox, nx: o.nx, ny: o.ny, nw: o.nw, ar: o.ar, fs: o.fs, base: o.tbox ? tboxBaseline(o, pageDispW(o.page || 0)) : null }));
   window.__cal2Baselines = (pi) => (textBlocksReady.get(docPages[pi].key + ":" + docPages[pi].rot) || []).map((b) => b.nb);
   window.__cal2Select = (id) => { selId = id; selDraw = null; render(); };
+  window.__cal2SetItem = (id, props) => { const it = docItems.find((o) => o.id === id); if (it) { Object.assign(it, props); if (props.ff) ensureFont(props.ff); render(); } return !!it; };   // used by the tests
   window.__cal2OpenDocFile = (f) => openDocFile(f);
   window.__cal2OpenDocBytes = (u8, name, kind) => openDocBytes(u8, name, kind);
   window.__cal2OpenRecentDoc = (rec) => openRecentDoc(rec);
