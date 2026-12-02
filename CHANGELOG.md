@@ -7,6 +7,12 @@ The same list is on the site at https://jcodomo.github.io/calligrapher2/changelo
 
 ## 2026-12-02
 
+### Editor
+- **Layers.** Every object (text boxes, pictures, signatures, shapes, covers, dates…) has Bring forward and Send backward buttons next to Duplicate. One click moves it past the next object it overlaps; Shift-click sends it to the very top or bottom; Ctrl+] and Ctrl+[ (with Shift for top / bottom) do the same. What you see is what is saved, in both PDF and Editable PDF (a shape with something layered on it is drawn on the page instead of as a comment, which would always sit on top).
+- **Background behind an object:** a new button puts a filled box just behind the selected object, a little larger than it (white by default; pick any colour, drag or resize it like any box), to cover what is on the page under some text or a signature.
+- **Tighter text boxes:** the space between a text box's frame and its words is a third of what it was, new boxes are one tight line tall, and a new Tight button shrinks a box to fit snugly around its text. Boxes, covers and shapes can be resized down to 3 px (was 14 × 8 px).
+- **Small objects stay easy to grab:** their resize dots get smaller and the side dots are hidden where they would cover the object, and a selected text box can be dragged by the thin band just outside its frame, even while you are typing in it (the ⠿ grip still works too).
+
 ### Fixes
 - **Saving a PDF that is locked against editing works.** Many contracts and forms come encrypted with only an owner password: they open without one, but editing is restricted. The editor could show them, yet saving failed with "PDF export failed: Expected instance of e, but got instance of undefined", or wrote a file that asked for a password and had no readable pages. Such PDFs are now unlocked for editing when they are opened (RC4 40/128-bit, AES-128 and AES-256; your original file is unchanged), so PDF and Editable PDF saves keep every page, its text and your edits. A PDF that needs a password to open still asks for one.
 

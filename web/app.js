@@ -1793,11 +1793,13 @@ function addSigItem(x, y, wm) {
   if (it.dynamic) regenItem(it, undefined, true); else if (wm === "signature") autoSaveSig(it);
   return it;
 }
+// the space between a text box's edge and its words (in em): thin, so boxes can sit tight around their text
+const TB_PAD = 0.06;
 function addTextItem(x, y) {
   if (!doc) return null;
   const t = TD.text, pts = pagePts(curPage);
-  // one line tall (1.2em line + 0.4em padding), measured like the width in page-width units
-  const it = pushItem({ type: "text", tbox: true, ff: t.ff, fs: t.pt / pts, color: t.color, bg: t.bg, bold: t.bold, italic: t.italic, align: t.align, nw: 0.3, ar: ((t.pt * 1.6) / pts) / 0.3, text: "" }, x, y, true);
+  // one line tall (1.2em line + a thin padding), measured like the width in page-width units
+  const it = pushItem({ type: "text", tbox: true, ff: t.ff, fs: t.pt / pts, color: t.color, bg: t.bg, bold: t.bold, italic: t.italic, align: t.align, nw: 0.3, ar: ((t.pt * (1.2 + 2 * TB_PAD)) / pts) / 0.3, text: "" }, x, y, true);
   render();
   requestAnimationFrame(() => { const el = document.querySelector(`#ed_pages .ditem[data-id="${it.id}"]`); if (el) startTboxEdit(it, el); });
   return it;
@@ -2307,8 +2309,11 @@ function itemEl(it, dispW, dispH) {
   el.className = "ditem" + (it.id === selId ? " sel" : "") + (it.tbox ? " tbox" : "") + (pristine ? " pristine" : "");
   el.dataset.id = it.id;
   el.style.cssText = `left:${it.nx * dispW}px;top:${it.ny * dispH}px;width:${w}px;height:${h}px;opacity:${it.opacity ?? 1};color:${itemColor(it)}`;
+  if (w < 44 || h < 30) el.classList.add("small");
+  if (h < 34) el.classList.add("noside");
+  if (w < 34) el.classList.add("nosidex");
   if (it.tbox) {
-    const f = tboxFont(it), fsPx = it.fs * dispW, pad = it.tedit ? 0 : Math.round(fsPx * 0.2), tl = it.tedit ? teditLine(it, f, fsPx) : null;
+    const f = tboxFont(it), fsPx = it.fs * dispW, pad = it.tedit ? 0 : fsPx * TB_PAD, tl = it.tedit ? teditLine(it, f, fsPx) : null;
     el.innerHTML = `<div class="tbtext" style="font-family:${f.css.replace(/"/g, "&quot;")};font-size:${fsPx}px;font-weight:${f.weight};font-style:${f.style};${f.synth ? "font-synthesis:none;" : ""}line-height:${tl ? tl.lh + "px" : it.lh || 1.2};${tl && Math.abs(tl.dy) > 0.05 ? `transform:translateY(${tl.dy}px);` : ""}letter-spacing:${it.ls || 0}em;color:${pristine ? "transparent" : itemColor(it)};caret-color:${itemColor(it)};background:${it.bg && it.bg !== "none" ? it.bg : "transparent"};text-align:${it.align || "left"};padding:${pad}px;white-space:${it.tedit ? "pre" : "pre-wrap"}">${escapeHTML(tboxDisplay(it))}</div>`;
   } else if (it.type === "sig") el.innerHTML = it.svg.replace("<svg ", '<svg preserveAspectRatio="none" style="width:100%;height:100%;display:block;pointer-events:none" ');
   else if (it.type === "img") el.innerHTML = `<img src="${it.src}" alt="" draggable="false" style="width:100%;height:100%;display:block;pointer-events:none">`;
@@ -2526,8 +2531,8 @@ function startResize(it, el, corner, e, dispW, dispH) {
   const mv = (ev) => {
     let dx = ev.clientX - sx, dy = ev.clientY - sy; if (west) dx = -dx; if (north) dy = -dy;
     let w = ow, h = oh;
-    if (free) { if (horiz) w = Math.max(14, ow + dx); if (vert) h = Math.max(8, oh + dy); }
-    else { const s = Math.max((ow + dx) / ow, (oh + dy) / oh, 10 / ow); w = ow * s; h = w * it.ar; }
+    if (free) { if (horiz) w = Math.max(3, ow + dx); if (vert) h = Math.max(3, oh + dy); }
+    else { const s = Math.max((ow + dx) / ow, (oh + dy) / oh, 3 / ow); w = ow * s; h = w * it.ar; }
     if (it.tbox) { const td = el.querySelector(".tbtext"); el.style.width = w + "px"; if (td && td.scrollHeight > h) h = td.scrollHeight; }
     it.nw = w / dispW; if (free) it.ar = h / w;
     const nx = west ? ox + (ow - w) : ox, ny = north ? oy + (oh - h) : oy;
@@ -3000,6 +3005,63 @@ const ICON_OPA = '<svg class="i" viewBox="0 0 20 20"><circle cx="8" cy="8" r="5"
 const ICON_LW = '<svg class="i" viewBox="0 0 20 20"><path d="M3 5h14" stroke-width="1"/><path d="M3 9h14" stroke-width="2"/><path d="M3 14h14" stroke-width="3.4"/></svg>';
 const ALIGN_ICONS = { left: '<svg class="i" viewBox="0 0 20 20"><path d="M3 5h14M3 9h9M3 13h14M3 17h9"/></svg>', center: '<svg class="i" viewBox="0 0 20 20"><path d="M3 5h14M5.5 9h9M3 13h14M5.5 17h9"/></svg>', right: '<svg class="i" viewBox="0 0 20 20"><path d="M3 5h14M8 9h9M3 13h14M8 17h9"/></svg>' };
 function opacityCell(get, set) { return pcell(mk("span", { title: "Opacity" }, ICON_OPA), numBox(Math.round(get() * 100), 5, 100, 5, (v) => { set(v / 100); render(); }, "Opacity %")); }
+// ---- layers: objects on a page are drawn in order, later ones on top. These move one up or down through the
+// objects it overlaps (or to the very top / bottom), and put a coloured background box under it.
+const ICON_FWD = '<svg class="i" viewBox="0 0 20 20"><rect x="3" y="7" width="9" height="9" rx="1"/><rect x="8" y="3" width="9" height="9" rx="1" fill="currentColor" opacity=".85"/></svg>';
+const ICON_BACK = '<svg class="i" viewBox="0 0 20 20"><rect x="8" y="3" width="9" height="9" rx="1"/><rect x="3" y="7" width="9" height="9" rx="1" fill="currentColor" opacity=".85"/></svg>';
+const ICON_BGBOX = '<svg class="i" viewBox="0 0 20 20"><rect x="2.5" y="4" width="15" height="12" rx="1.5" fill="currentColor" opacity=".25"/><path d="M6 8h8M6 11.5h5"/></svg>';
+const ICON_TIGHT = '<svg class="i" viewBox="0 0 20 20"><path d="M3 3l4 4M17 3l-4 4M3 17l4-4M17 17l-4-4"/><rect x="7" y="7" width="6" height="6" rx=".8"/></svg>';
+function itemRect(it) { const asp = pageAspect(it.page || 0); return { x0: it.nx, y0: it.ny, x1: it.nx + it.nw, y1: it.ny + it.nw * it.ar * asp }; }
+const rectsMeet = (a, b) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+// a shape with another object layered on top of it stays drawn on the page in the editable PDF (a comment would
+// always sit above everything and hide what was put over it)
+function shapeUnderSomething(it) {
+  const i = docItems.indexOf(it), r = itemRect(it), pg = it.page || 0;
+  return docItems.some((o, k) => k > i && (o.page || 0) === pg && o.type !== "note" && !(o.tedit && teditPristine(o)) && rectsMeet(r, itemRect(o)));
+}
+function moveLayer(it, how) {
+  const i = docItems.indexOf(it); if (i < 0) return;
+  const pg = it.page || 0, same = (o) => o !== it && (o.page || 0) === pg && !(o.tedit && teditPristine(o));
+  docItems.splice(i, 1);
+  let at;
+  if (how === "top") at = docItems.length;
+  else if (how === "bottom") { at = docItems.findIndex((o) => (o.page || 0) === pg); if (at < 0) at = 0; }
+  else {
+    // one step: past the next object above (or below) that it actually overlaps, so the change is visible
+    const r = itemRect(it), hits = docItems.map((o, k) => [o, k]).filter(([o]) => same(o) && rectsMeet(r, itemRect(o)));
+    if (how === "up") { const n = hits.find(([, k]) => k >= i); at = n ? n[1] + 1 : docItems.length; }
+    else { const p = hits.filter(([, k]) => k < i).pop(); at = p ? p[1] : Math.max(0, docItems.findIndex((o) => (o.page || 0) === pg)); }
+  }
+  docItems.splice(at, 0, it);
+  const order = docItems.filter((o) => (o.page || 0) === pg), n = order.indexOf(it) + 1;
+  toast(n === order.length ? "On top of everything on this page." : n === 1 ? "Behind everything on this page." : `Layer ${n} of ${order.length} on this page.`);
+  render();
+}
+// a filled box exactly under the object (a little bigger), placed just behind it: white by default, any colour
+function addBackgroundBox(it) {
+  const asp = pageAspect(it.page || 0), hN = it.nw * it.ar * asp, mx = 0.004, my = mx * asp;
+  const nw = it.nw + mx * 2, nh = hN + my * 2;
+  const bg = { id: "it" + itemSeq++, type: "white", page: it.page || 0, nx: it.nx - mx, ny: it.ny - my, nw, ar: nh / asp / nw, color: TD.whiteout.color || "#ffffff", opacity: 1, signer: it.signer, layerBg: true };
+  docItems.splice(docItems.indexOf(it), 0, bg);
+  selId = bg.id; selDraw = null; render();
+  toast("Background added behind it - pick its colour here; drag or resize it like any box.");
+}
+// a text box shrunk to sit tight around its words (the longest line sets the width)
+function tightenTextBox(it) {
+  const el = document.querySelector(`#ed_pages .ditem[data-id="${it.id}"]`), td = el && el.querySelector(".tbtext"); if (!td || !(it.text || "").trim()) return;
+  const ovW = el.parentNode.clientWidth || 1, ws = td.style.whiteSpace, mh = td.style.minHeight;
+  td.style.whiteSpace = "pre"; td.style.width = "max-content"; td.style.minHeight = "0";
+  const w = Math.ceil(td.offsetWidth) + 1, h = Math.ceil(td.offsetHeight);
+  td.style.whiteSpace = ws; td.style.width = ""; td.style.minHeight = mh;
+  it.nw = w / ovW; it.ar = h / w; render();
+}
+function layerButtons(it) {
+  const out = [pbtn(ICON_FWD, false, (e) => moveLayer(it, e.shiftKey ? "top" : "up"), "Bring forward (Shift-click: to the very top) - Ctrl+]"),
+    pbtn(ICON_BACK, false, (e) => moveLayer(it, e.shiftKey ? "bottom" : "down"), "Send backward (Shift-click: to the very bottom) - Ctrl+["),
+    pbtn(ICON_BGBOX, false, () => addBackgroundBox(it), "Add a background box behind it (covers what is under it)")];
+  if (it.tbox && !it.tedit) out.push(pbtn(ICON_TIGHT, false, () => tightenTextBox(it), "Shrink the box to fit tight around the text"));
+  return out;
+}
 function renderProps() {
   const host = $("props"); if (!host) return;
   const it = selectedItem(), d = selectedDraw(), t = edTool;
@@ -3008,7 +3070,7 @@ function renderProps() {
   propsSig = sig;
   host.innerHTML = "";
   const add = (c) => host.appendChild(c);
-  const dupDel = () => pcell(pbtn(ICON_DUP, false, duplicateSelection, "Duplicate"));
+  const dupDel = () => { const c = pcell(pbtn(ICON_DUP, false, duplicateSelection, "Duplicate")); if (it) layerButtons(it).forEach((b) => c.append(b)); return c; };
   if (edMode === "organize") { add(mk("div", { className: "phint" }, "Drag pages to reorder · click to select (Ctrl/Shift for several) · double-click to open a page · drop files to add them")); return; }
   if (edMode === "convert" && !it && !d) { add(mk("div", { className: "phint" }, "Pick a tool above. It works on the document as you see it; results that change the document update it here (Ctrl+Z undoes).")); return; }
   if (it && it.tbox) {
@@ -3621,7 +3683,7 @@ async function drawDocItemToCtx(ctx, it, W, H, res) {
   ctx.save(); ctx.globalAlpha = it.opacity ?? 1;
   if (it.tbox) {
     if (it.tedit && it.cover) { const c = it.cover; ctx.save(); ctx.globalAlpha = 1; ctx.fillStyle = it.coverBg || "#fff"; ctx.fillRect(c.nx * W, c.ny * H, c.nw * W, c.nh * H); ctx.restore(); }
-    const f = tboxFont(it), fsPx = it.fs * W, pad = it.tedit ? 0 : fsPx * 0.2;
+    const f = tboxFont(it), fsPx = it.fs * W, pad = it.tedit ? 0 : fsPx * TB_PAD;
     if (it.bg && it.bg !== "none") { ctx.fillStyle = it.bg; ctx.fillRect(x, y, w, h); }
     await ensureFontsIn(f.css);
     ctx.font = `${f.style} ${f.weight} ${fsPx}px ${f.css}`;
@@ -3725,7 +3787,7 @@ async function composePage(pi, res, mode = "all", opts = {}) {
   for (const it of docItems) {
     if ((it.page || 0) !== pi) continue;
     if (mode !== "all" && (it.isField || it.type === "note")) continue;
-    if (asAnnots && it.type === "shape") continue;
+    if (asAnnots && it.type === "shape" && !shapeUnderSomething(it)) continue;
     await drawDocItemToCtx(ctx, it, W, H, res);
   }
   if (!asAnnots) drawAnnToCanvas(ctx, W, H, ["pen", "line", "arrow", "underline", "strike"], pi);
@@ -4063,7 +4125,7 @@ function writeAnnots(L, pdf, page, i, pw, ph) {
     }
   }
   for (const it of docItems) {
-    if ((it.page || 0) !== i || it.type !== "shape") continue;
+    if ((it.page || 0) !== i || it.type !== "shape" || shapeUnderSomething(it)) continue;
     const x = X(it.nx), wPt = it.nw * pw, hPt = it.nw * pw * it.ar * (pageAspect(i) * ph / pw), yTop = Y(it.ny), y = yTop - hPt;
     const sw = it.color === "none" ? 0 : Math.max(0.75, (it.sw || 3 / REF_W) * pw), op = it.opacity ?? 1, gs = op < 1 ? { CA: op, ca: op } : null;
     const fill = it.fill && it.fill !== "none" ? cssRgb(it.fill) : null, stroke = sw ? cssRgb(itemColor(it)) : null;
@@ -6458,6 +6520,7 @@ function typingInField(e) { const t = e.target; return t && (t.isContentEditable
       return;
     }
     if (e.key === "Delete" || e.key === "Backspace") { if (deleteSelection()) e.preventDefault(); return; }
+    if ((e.ctrlKey || e.metaKey) && (e.key === "]" || e.key === "[") && selectedItem()) { e.preventDefault(); moveLayer(selectedItem(), e.key === "]" ? (e.shiftKey ? "top" : "up") : (e.shiftKey ? "bottom" : "down")); return; }
     if (e.key === "Escape") { closeDropdowns(); closePops(); if (edTool !== "select") setEdTool("select"); else if (selId || selDraw) { selId = null; selDraw = null; render(); } return; }
     if (mod && (e.key === "d" || e.key === "D")) { e.preventDefault(); duplicateSelection(); return; }
     if (e.key === "PageDown" || (viewSingle && e.key === "ArrowRight" && !selId)) { e.preventDefault(); setCurPage(curPage + 1, true); return; }
@@ -6511,6 +6574,8 @@ function typingInField(e) { const t = e.target; return t && (t.isContentEditable
   });
   window.__cal2SetWork = setWorkMode;
   window.__cal2HasDoc = () => !!doc;
+  window.__cal2Layers = () => docItems.map((o) => ({ id: o.id, type: o.type, page: o.page || 0, tbox: !!o.tbox, nw: o.nw, ar: o.ar }));
+  window.__cal2Select = (id) => { selId = id; selDraw = null; render(); };
   window.__cal2OpenDocFile = (f) => openDocFile(f);
   window.__cal2OpenDocBytes = (u8, name, kind) => openDocBytes(u8, name, kind);
   window.__cal2OpenRecentDoc = (rec) => openRecentDoc(rec);

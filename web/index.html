@@ -488,6 +488,15 @@
   .dhandle.s{left:calc(50% - 6px);bottom:-7px;cursor:ns-resize}
   .dhandle.w{left:-7px;top:calc(50% - 6px);cursor:ew-resize}
   .dhandle.e{right:-7px;top:calc(50% - 6px);cursor:ew-resize}
+  /* small objects: smaller dots, and no side dots where they would cover the object, so it can still be grabbed */
+  .ditem.small .dhandle{width:8px;height:8px;border-width:1.2px}
+  .ditem.small .dhandle.nw{left:-6px;top:-6px}.ditem.small .dhandle.ne{right:-6px;top:-6px}.ditem.small .dhandle.sw{left:-6px;bottom:-6px}.ditem.small .dhandle.se{right:-6px;bottom:-6px}
+  .ditem.small .dhandle.n,.ditem.small .dhandle.s{left:calc(50% - 4px)}.ditem.small .dhandle.w,.ditem.small .dhandle.e{top:calc(50% - 4px)}
+  .ditem.noside .dhandle.n,.ditem.noside .dhandle.s{display:none}
+  .ditem.nosidex .dhandle.w,.ditem.nosidex .dhandle.e{display:none}
+  /* a selected text box can be dragged by its frame too (a thin band just outside it), even while you type in it */
+  .ditem.tbox.sel::before{content:"";position:absolute;inset:-6px;cursor:move;z-index:0}
+  .ditem.tbox .tbtext{position:relative;z-index:1}
   .dgrip{position:absolute;left:-30px;top:-2px;width:22px;height:26px;border-radius:6px;background:var(--sel);color:#fff;display:flex;align-items:center;justify-content:center;cursor:move;z-index:4;font-size:12px;box-shadow:0 1px 4px rgba(0,0,0,.25)}
   .dtrash{position:absolute;left:50%;bottom:-48px;transform:translateX(-50%);width:40px;height:36px;background:#11295b;color:#fff;border-radius:6px;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.3);z-index:4}
   .dtrash:hover{background:#1b3a7a}
@@ -1264,7 +1273,7 @@ jumps over the lazy dog</textarea>
 <div id="toast" role="status" aria-live="polite"></div>
 
 <script src="./rapid-ocr.js?v=2"></script>
-<script type="module" src="./app.js?v=105"></script>
+<script type="module" src="./app.js?v=106"></script>
 <script type="module" src="./convert.js?v=1"></script>
 <script type="module" src="./shell.js?v=17"></script>
 </body>
