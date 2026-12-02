@@ -24,7 +24,7 @@ let etSrc = null, etPageNum = 1, etScale = 1, etBgCtx = null, etCanvasH = 0, etA
 const etEdits = new Map(); // pageIndex -> { changes:[{idx,px,py,psize,pw,fontKey,bg,fg,text}], adds:[{pdfX,pdfYbaseline,pdfSize,fontKey,fg,text}] }
 
 import { pdfjsReady, pdfLibReady, canvasBytes } from "./libs.js?v=2";
-import { protectedBytes } from "./pdfcrypt.js?v=1";
+import { protectedBytes } from "./pdfcrypt.js?v=2";
 import { putWordsBack } from "./pdftext.js?v=3";
 const pdfjs = () => window.pdfjsLib;   // sync access, only after a PDF has been opened (pdfjsReady loaded it)
 
@@ -77,6 +77,7 @@ async function rasterize(entry, scale = 2) {
 
 // ---- open / merge ----------------------------------------------------------
 async function addSourceBytes(name, bytes) {
+  if (window.__cal2PlainPdf && bytes && bytes[0] === 0x25) bytes = await window.__cal2PlainPdf(bytes);   // a PDF locked against editing: unlocked here
   const id = "src" + srcSeq++;
   const src = { id, name, bytes };
   sources.push(src);

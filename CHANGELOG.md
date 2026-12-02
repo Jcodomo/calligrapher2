@@ -5,6 +5,14 @@ OCR & fonts, Handwriting & signatures, Forms & signing, Site & layout, and Fixes
 The same list is on the site at https://jcodomo.github.io/calligrapher2/changelog.html
 (rebuilt with `node tools/changelog-page.mjs`).
 
+## 2026-12-02
+
+### Fixes
+- **Saving a PDF that is locked against editing works.** Many contracts and forms come encrypted with only an owner password: they open without one, but editing is restricted. The editor could show them, yet saving failed with "PDF export failed: Expected instance of e, but got instance of undefined", or wrote a file that asked for a password and had no readable pages. Such PDFs are now unlocked for editing when they are opened (RC4 40/128-bit, AES-128 and AES-256; your original file is unchanged), so PDF and Editable PDF saves keep every page, its text and your edits. A PDF that needs a password to open still asks for one.
+
+### Downloads & exports
+- **Saving no longer stops with an error.** If a PDF's own pages still cannot be written, the download is made with each page as a picture (with your edits on it) and its words kept as selectable text, and a message says so.
+
 ## 2026-11-27
 
 ### Editor

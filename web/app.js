@@ -1,13 +1,14 @@
 // Calligrapher 2.0 front-end. Rust/WASM engine + document signing + scan finish.
 // WASM C ABI: alloc / dealloc / generate / result_ptr + linear `memory`.
 
-import { initPdfEditor } from "./pdfedit.js?v=54";
+import { initPdfEditor } from "./pdfedit.js?v=55";
 import { saveRecent, saveRecentWork, listRecents, getRecent, delRecent, makeRecentCard, listMemory, saveMemory, forgetMemory } from "./recents.js?v=3";
 import { primeFromStrokes, supportedChar } from "./neural.js?v=2";
-import { FONT_LIB, FONT_CATS, fontEntry, ensureFont, ensureFontsIn, matchPdfFont, addUserFont, removeUserFont } from "./fonts.js?v=3";
+import { FONT_LIB, FONT_CATS, fontEntry, ensureFont, ensureFontsIn, matchPdfFont, addUserFont, removeUserFont } from "./fonts.js?v=4";
 import { scanPdfWatermarks, removePdfWatermarks, eraseColor, inpaint, pageBackground } from "./watermark.js?v=2";
 import { pdfjsReady, pdfLibReady, warmPdfLibs, prefetchOn, canvasBytes } from "./libs.js?v=2";
 import { stripEditedText, putWordsBack } from "./pdftext.js?v=3";
+import { decryptPdfBytes } from "./pdfcrypt.js?v=2";
 import { scanWorkersSupported, scanOffThread, scanConcurrency, warmRealistic, bilevelPng, overlayPng } from "./scanpool.js?v=5";
 
 const WASM_URL = "./calligrapher2.wasm";
@@ -244,10 +245,17 @@ const DOC_FONTS = [
   { name: "Script", css: "'Great Vibes', cursive" },
   { name: "Handwritten", css: "'Caveat', cursive" },
   { name: "Marker", css: "'Homemade Apple', cursive" },
+  { name: "Quickhand cursive", css: "'Quickhand Cursive', cursive" },
+  { name: "Quickhand cursive fine", css: "'Quickhand Cursive Fine', cursive" },
+  { name: "Quickhand print", css: "'Quickhand Regular', cursive" },
+  { name: "Quickhand bold", css: "'Quickhand Bold', cursive" },
+  { name: "Stamp Modern (dates)", css: "'Stamp Modern', 'Century Schoolbook', serif" },
   { name: "Serif", css: "Georgia, 'Times New Roman', serif" },
   { name: "Sans", css: "system-ui, Arial, sans-serif" },
   { name: "Mono", css: "'Courier New', ui-monospace, monospace" },
 ];
+// our shipped fonts are small local files: load them up front so text and dates draw in them at once
+["Quickhand Cursive", "Quickhand Cursive Fine", "Quickhand Regular", "Quickhand Bold", "Stamp Modern"].forEach((n) => ensureFont(n));
 // New-hand history (revert to the previous seed) + saved hands (localStorage).
 let handHistory = [];
 // (saved styles live under cal2_styles; see "saved signatures and handwriting styles")
@@ -734,7 +742,19 @@ function updatePageImage(i) {
   document.querySelectorAll(`#ed_pages .pg[data-page="${i}"] > img`).forEach((im) => { im.src = p.url; });
 }
 // Add a PDF or picture as pages of the open document (at the end by default).
+// A PDF encrypted only to restrict editing (it opens without a password) is decrypted as it is opened, so it can be
+// edited and saved like any other (before, saving failed or wrote a file that could not be opened).
+async function plainPdfBytes(u8) {
+  try {
+    // an /Encrypt entry in the trailer (or a cross-reference stream, which can sit anywhere): look through the file once
+    if (!/\/Encrypt\s*(\d+\s+\d+\s+R|<<)/.test(new TextDecoder("latin1").decode(u8))) return u8;
+    const L = await pdfLibReady(), out = await decryptPdfBytes(L, u8);
+    if (out) { toast("This PDF was locked against editing - it is unlocked for editing here (your original file is unchanged)."); return out; }
+  } catch (e) { console.warn("Could not decrypt this PDF:", e); }
+  return u8;
+}
 async function addSource(u8, name, kind, at) {
+  if (kind === "pdf") u8 = await plainPdfBytes(u8);
   const src = { bytes: u8.slice(), name: name || "document", kind };
   if (kind === "pdf") {
     src.pdf = await (await pdfjsReady()).getDocument({ data: u8.slice(), fontExtraProperties: true }).promise;
@@ -3819,6 +3839,35 @@ function applyPdfMeta(pdf) {
 const saveOpts = () => ({ useObjectStreams: true });   // object streams: a more compact file structure
 
 // Flattened PDF: every page as a picture with everything baked in.
+// The last resort when a PDF's own pages cannot be written (a damaged or unusual file): every chosen page as a sharp
+// picture with everything on it, and its words (read by pdf.js, which can read nearly anything) put back as invisible
+// text so the file can still be searched and copied. Words under redactions and edited lines are left out.
+async function savePagesAsPictures(err, kind) {
+  const L = await pdfLibReady(), idx = await exportPageList(); if (!idx || !idx.length) return;
+  const Q = dlQuality(), out = await L.PDFDocument.create(), cache = {};
+  for (const i of idx) {
+    const p = docPages[i], pw = p.w / 2, ph = p.h / 2;
+    const c = await composePage(i, Q.scale, "all", { sharp: true });
+    const pg = out.addPage([pw, ph]); pg.drawImage(await out.embedJpg(await canvasBytes(c, "image/jpeg", Q.q)), { x: 0, y: 0, width: pw, height: ph });
+    c.width = c.height = 0;
+    const src = docSources[p.src];
+    if (src && src.kind === "pdf" && src.pdf) { try { const sp = await src.pdf.getPage(p.idx + 1), vp = sp.getViewport({ scale: 1, rotation: ((sp.rotate || 0) + (p.rot || 0)) % 360 }); await putWordsBack(L, out, pg, sp, vp, pw, ph, removedBoxes(i), cache); } catch (_) {} }
+    for (const it of docItems) if ((it.page || 0) === i && it.type === "text" && !it.isField && String(it.text || "").trim() && !underRedaction(it, i)) { try { await hiddenText(L, out, pg, it, pw, ph, cache); } catch (_) {} }
+    // the PDF's own filled-in fields: their values are drawn in the picture; put them back as text too
+    for (const f of p.fields || []) {
+      const v = fieldValues[f.name]; if (v == null || v === "" || typeof v === "boolean" || f.type === "check" || f.type === "radio") continue;
+      try {
+        const font = cache.f || (cache.f = await out.embedFont(L.StandardFonts.Helvetica)), okc = cache.cs || (cache.cs = new Set(font.getCharacterSet()));
+        const t = [...String(f.type === "choice" ? ((f.options || []).find((o) => o[0] === v) || [v, v])[1] : v)].map((ch) => (okc.has(ch.codePointAt(0)) ? ch : "?")).join("").trim(); if (!t) continue;
+        const size = Math.max(4, Math.min(f.nh * ph * 0.72, 14)), x = f.nx * pw + 3, y = ph - (f.ny + f.nh / 2) * ph - size * 0.35;
+        pg.pushOperators(L.beginText(), L.setFontAndSize(pg.node.newFontDictionary(font.name, font.ref), size), L.setTextRenderingMode(L.TextRenderingMode.Invisible), L.setTextMatrix(1, 0, 0, 1, x, y), L.showText(font.encodeText(t)), L.endText());
+      } catch (_) {}
+    }
+  }
+  const fname = outName(baseName() + (kind === "fill" ? "-editable" : "-edited"), "pdf");
+  download(fname, new Blob([await applyPdfMeta(out).save(saveOpts())], { type: "application/pdf" }));
+  toast(`Saved ${fname} with its pages as pictures (the words can still be selected): parts of this PDF could not be written as they are (${String((err && err.message) || err).slice(0, 90)}).`);
+}
 async function exportPDF() {
   try {
     const L = await pdfLibReady();   // pdf-lib builds every PDF (jsPDF is gone: one library, raw bytes, no base64)
@@ -3895,7 +3944,13 @@ async function exportPDF() {
     pdf.addPage([pw, ph]).drawImage(img, { x: 0, y: 0, width: pw, height: ph });
     pdf = await finishPdf(pdf, L, null);
     download(outName("calligraphy", "pdf"), await pdfBlob(pdf)); toast("Saved PDF.");
-  } catch (e) { errEl.textContent = "PDF export failed: " + (e.message || e); toast("PDF export failed: " + (e.message || e)); }
+  } catch (e) {
+    console.warn("PDF export:", e);
+    // the pages could not be written as they are: save them as pictures instead (edits, fields and signatures drawn in,
+    // the words still selectable) rather than failing
+    try { await savePagesAsPictures(e, "pdf"); return; } catch (e2) { console.warn("PDF export (pictures):", e2); }
+    errEl.textContent = "PDF export failed: " + (e.message || e); toast("PDF export failed: " + (e.message || e));
+  }
 }
 function exportSVG() {
   let svg = mode === "signature" || +$("speed").value ? animateSVG(rawSVG) : rawSVG;
@@ -4237,7 +4292,13 @@ async function exportFillablePDF() {
     download(fname, new Blob([bytes], { type: "application/pdf" }));
     const bits = [nf ? `${nf} fillable field${nf > 1 ? "s" : ""}` : "", nn ? `${nn} comment${nn > 1 ? "s" : ""}` : ""].filter(Boolean).join(", ");
     toast("Saved " + fname + (bits ? " — " + bits : "") + ".");
-  } catch (e) { errEl.textContent = "PDF export failed: " + (e.message || e); toast("PDF export failed: " + (e.message || e)); }
+  } catch (e) {
+    console.warn("PDF export:", e);
+    // the pages could not be written as they are: save them as pictures instead (edits, fields and signatures drawn in,
+    // the words still selectable) rather than failing
+    try { await savePagesAsPictures(e, "fill"); return; } catch (e2) { console.warn("PDF export (pictures):", e2); }
+    errEl.textContent = "PDF export failed: " + (e.message || e); toast("PDF export failed: " + (e.message || e));
+  }
 }
 
 // ---- share links ---------------------------------------------------------
@@ -6481,6 +6542,7 @@ function typingInField(e) { const t = e.target; return t && (t.isContentEditable
 window.__cal2TraceSig = (img, fx) => traceSig(img, { ...SIGFX_DEF, ...(fx || {}) });   // used by the import tests
   window.__cal2SxState = () => ({ result: sx.result, src: sx.src && { w: sx.src.width, h: sx.src.height }, view: sx.view, strokes: (sx.strokes || []).length });   // used by the brush test
   window.__cal2ReadTyped = (img, words) => readTypedSignature(traceSig(img, { ...SIGFX_DEF }), words);
+window.__cal2PlainPdf = (u8) => plainPdfBytes(u8);   // used by the PDF tools and tests
 window.__cal2IdentifyFont = (crop, text, families) => identifyFont(crop, text, families || MATCH_FAMILIES);
   window.__cal2DebugItem = (id) => { const it = docItems.find((q) => q.id === id); return it && { text: it.text, orig: it.orig, editing: editingId === id }; };   // used by the editing stress test
   window.__cal2ApplyTier = applyTier;
