@@ -656,6 +656,7 @@ const drawDefaults = (k) => TD[k] || TD.pen;
 const TOOL_HINTS = {
   select: "Click an object to change it. Drag to move it, use the corner dots to resize.",
   edittext: "Click any text in the PDF to change it — it keeps the PDF's own font. Select it and press Delete to remove it.",
+  seledit: "Drag a box over what you want to change — only the words inside it open, in their own font. The rest of the page stays locked until Done.",
   text: "Click on the page where the text box should go.", sig: "Click on the page to place your signature. Type it in the side panel.",
   handwrite: "Click on the page to write the side panel's text in handwriting.", date: "Click on the page to add the date.",
   osig: "Click on the page to sign: the name in your Quickhand signature font.", odate: "Click on the page to add the date and time in your Stamp Modern font.",
@@ -1389,12 +1390,15 @@ function getTextBlocks(pi) {
           r.x >= L.x + L.w - r.fs * 0.3 && r.x - (L.x + L.w) < r.fs * 1.1) {
         const gap = r.x - (L.x + L.w);
         if (gap > r.fs * 0.12 && !/\s$/.test(L.str) && !/^\s/.test(r.str)) L.str += " ";
+        L.parts.push({ s: L.str.length, n: r.str.length, x: r.x, w: r.w });
         L.str += r.str; L.w = r.x + r.w - L.x;
-      } else lines.push({ ...r });
+      } else lines.push({ ...r, parts: [{ s: 0, n: r.str.length, x: r.x, w: r.w }] });
     }
     return lines.map((L) => {
       const pfont = registerPdfFont(p.src, L.fontName, page);
-      return { str: L.str.replace(/\s+$/, ""), pfont, asc: L.asc, nx: L.x / vp.width, ny: (L.base - L.fs * L.asc) / vp.height, nw: Math.max(L.w, L.fs * 0.6) / vp.width, nh: L.fs * (L.asc - L.desc) / vp.height, fsN: L.fs / vp.width, nb: L.base / vp.height };
+      // where each piece of the line sits (Select Edit cuts lines at word boundaries from these)
+      const parts = L.parts.map((q) => ({ s: q.s, n: q.n, nx: q.x / vp.width, nw: q.w / vp.width }));
+      return { str: L.str.replace(/\s+$/, ""), pfont, asc: L.asc, nx: L.x / vp.width, ny: (L.base - L.fs * L.asc) / vp.height, nw: Math.max(L.w, L.fs * 0.6) / vp.width, nh: L.fs * (L.asc - L.desc) / vp.height, fsN: L.fs / vp.width, nb: L.base / vp.height, parts };
     });
   })().catch(() => []));
   return textBlocks.get(ck);
@@ -1469,7 +1473,7 @@ function renderTextBlocks(ov, pi, dispW, dispH) {
     ov.querySelectorAll(".tblock").forEach((x) => x.remove());   // a second pass over the same page replaces the first
     blocks.forEach((b, bi) => {
       const bid = p.key + ":" + p.rot + ":" + bi;
-      if (docItems.some((it) => it.blockId === bid)) return;
+      if (docItems.some((it) => it.blockId === bid || (it.blockId && it.blockId.startsWith(bid + "#")))) return;   // being edited (whole, or words of it in Select Edit)
       const t = document.createElement("div"); t.className = "tblock" + (b.ocr ? " ocr" : ""); t.title = b.ocr ? `Click to edit this text (read from the scan, ${b.conf}% sure)` : "Click to edit this text";
       t.style.cssText = `left:${b.nx * dispW - 2}px;top:${b.ny * dispH - 2}px;width:${b.nw * dispW + 4}px;height:${b.nh * dispH + 4}px`;
       t.onpointerdown = (e) => { e.preventDefault(); e.stopPropagation(); createTextEdit(pi, b, bid, e.clientX, e.clientY); };
@@ -1493,22 +1497,33 @@ function syncPristineEl(it, el, td) {
   if (!cv && it.cover) { const dw = ov.clientWidth || parseFloat(ov.style.width) || 1, dh = ov.clientHeight || parseFloat(ov.style.height) || 1; ov.insertBefore(coverEl(it, dw, dh), ov.firstChild); }
 }
 function coverEl(it, dispW, dispH) {
-  const c = it.cover, d = document.createElement("div"); d.className = "tcover"; d.dataset.for = it.id;
+  const c = clipRect(it.cover, it.clip), d = document.createElement("div"); d.className = "tcover"; d.dataset.for = it.id;
   d.style.cssText = `left:${c.nx * dispW}px;top:${c.ny * dispH}px;width:${c.nw * dispW}px;height:${c.nh * dispH}px;background:${it.coverBg || "#fff"}`;
   return d;
 }
 let textEditBusy = false;
 async function createTextEdit(pi, b, bid, cx, cy) {
   if (textEditBusy) return;
+  textEditBusy = true;
+  let r; try { r = await buildTextEdit(pi, b, bid); } finally { textEditBusy = false; }
+  const { it, vis } = r;
+  docItems.push(it); selId = it.id; selDraw = null;
+  render();
+  if (vis) toast(`Closest font: ${vis.best.family}${vis.best.weight >= 700 ? " Bold" : ""}${vis.best.style === "italic" ? " Italic" : ""} (${vis.best.pct}% match) — other close matches are at the top of the font list.`);
+  requestAnimationFrame(() => { const el = document.querySelector(`#ed_pages .ditem[data-id="${it.id}"]`); if (el) startTboxEdit(it, el, cx, cy); });
+  afterTextEdit(r);
+}
+// One line (or part of a line) of the PDF's text as an edited-text item, in its own font, colours and spacing.
+async function buildTextEdit(pi, b, bid) {
   const p = docPages[pi];
   const [bg, fg] = sampleBlockColors(p, b);
   const info = b.pfont ? pdfFonts.get(b.pfont) : null;
   // scans, OCR text layers and unknown fonts: recognise the font from how the line looks
   let vis = null;
   if (b.ocr || (info && info.visual)) {
-    textEditBusy = true; document.body.style.cursor = "progress";
+    document.body.style.cursor = "progress";
     try { toast("Matching the font…"); vis = await matchLineFont(pi, b); } catch (_) { vis = null; }
-    finally { textEditBusy = false; document.body.style.cursor = ""; }
+    finally { document.body.style.cursor = ""; }
     if (vis) b = { ...b, ...vis.geom };
   }
   const padX = b.fsN * 0.08, padY = b.nh * 0.1;
@@ -1522,10 +1537,10 @@ async function createTextEdit(pi, b, bid, cx, cy) {
   if (!it.pfont) delete it.pfont;
   if (vis) { if (b.ls) it.ls = b.ls; } else await matchLetterSpacing(it, b);
   it.sig0 = teditSig(it);
-  docItems.push(it); selId = it.id; selDraw = null;
-  render();
-  if (vis) toast(`Closest font: ${vis.best.family}${vis.best.weight >= 700 ? " Bold" : ""}${vis.best.style === "italic" ? " Italic" : ""} (${vis.best.pct}% match) — other close matches are at the top of the font list.`);
-  requestAnimationFrame(() => { const el = document.querySelector(`#ed_pages .ditem[data-id="${it.id}"]`); if (el) startTboxEdit(it, el, cx, cy); });
+  return { it, vis, info, b };
+}
+// in the background: characters the PDF's own copy of a font lacks are matched to the closest font
+function afterTextEdit({ it, vis, info, b }) {
   if (!vis && info && info.loadedName && !info.fallback.known) matchMissingGlyphs(info, b.str).then(async (best) => {
     if (!best) return;
     ensureFont(best.family);
@@ -1554,6 +1569,236 @@ async function matchLetterSpacing(it, b) {
     const ls = (actual - natural) / n;
     if (Math.abs(ls) > 0.003 && ls > -0.08 && ls < 0.25) it.ls = Math.round(ls * 1000) / 1000;
   } catch (_) {}
+}
+
+// ---- Select Edit: drag a box over part of the page and change only what is inside it ----------------------
+// The words inside the box (only those: a line running out of the box is cut at its edge, word by word) open for
+// editing in their own font, exactly where they are. Everything outside the box is locked until Done: clicks there
+// do nothing, objects there can't be picked or moved, and nothing made in the box is drawn past its edges, on screen
+// or in the saved file (each piece keeps the box as its clip, so later edits stay inside it too).
+let selEdit = null;          // the open box: { pi, nx, ny, nw, nh, aid, joined: Map(id -> its clip before), busy }
+let selEditSeq = 1, lockWarned = "", overWarnedArea = new Set();
+const areaRect = (a) => ({ nx: a.nx, ny: a.ny, nw: a.nw, nh: a.nh });
+const inArea = (a, x, y) => x >= a.nx - 1e-6 && x <= a.nx + a.nw + 1e-6 && y >= a.ny - 1e-6 && y <= a.ny + a.nh + 1e-6;
+function clipRect(r, clip) {
+  if (!r || !clip) return r;
+  const x0 = Math.max(r.nx, clip.nx), y0 = Math.max(r.ny, clip.ny), x1 = Math.min(r.nx + r.nw, clip.nx + clip.nw), y1 = Math.min(r.ny + r.nh, clip.ny + clip.nh);
+  return { nx: x0, ny: y0, nw: Math.max(0, x1 - x0), nh: Math.max(0, y1 - y0) };
+}
+function itemBoxN(it) { return { nx: it.nx, ny: it.ny, nw: it.nw, nh: it.nw * it.ar * pageAspect(it.page || 0) }; }
+// where each word of a text line starts and ends (page fractions): the line's pieces, measured in its own font
+function wordSpans(b) {
+  const info = b.pfont ? pdfFonts.get(b.pfont) : null, str = b.str || "";
+  const parts = (b.parts && b.parts.length ? b.parts : [{ s: 0, n: str.length, nx: b.nx, nw: b.nw }]).filter((q) => q.s < str.length && q.n > 0);
+  measureCtx = measureCtx || document.createElement("canvas").getContext("2d");
+  measureCtx.font = `100px ${info && info.loadedName ? `"${info.loadedName}", ${info.fallback.css}` : info ? info.fallback.css : '"Arimo", sans-serif'}`;
+  try { measureCtx.letterSpacing = "0px"; } catch (_) {}
+  const kern = measureCtx.fontKerning; try { measureCtx.fontKerning = "none"; } catch (_) {}   // a PDF places its letters by their widths alone
+  const W = (t) => measureCtx.measureText(info ? toFontStr(info, t) : t).width;
+  const xAt = (i, end) => {   // the left edge of character i (i may be the end of the line)
+    let q = parts.find((p) => i >= p.s && (end ? i <= p.s + p.n : i < p.s + p.n));
+    if (!q) q = end ? [...parts].reverse().find((p) => p.s <= i) : parts.find((p) => p.s >= i);   // in a gap between two pieces
+    if (!q) return end ? b.nx + b.nw : b.nx;
+    if (i <= q.s) return q.nx; if (i >= q.s + q.n) return q.nx + q.nw;
+    const t = str.slice(q.s, q.s + q.n), full = W(t) || 1;
+    return q.nx + q.nw * W(t.slice(0, i - q.s)) / full;
+  };
+  const out = [], re = /\S+/g; let m;
+  while ((m = re.exec(str))) out.push({ a: m.index, z: m.index + m[0].length, x0: xAt(m.index, false), x1: xAt(m.index + m[0].length, true) });
+  try { measureCtx.fontKerning = kern || "auto"; } catch (_) {}
+  return out;
+}
+// the text (and objects) inside the open box become its pieces
+async function collectAreaPieces() {
+  const S = selEdit; if (!S) return 0;
+  const pi = S.pi, p = docPages[pi]; if (!p) return 0;
+  // objects already wholly inside the box join it (one that only reaches into the box stays locked, untouched)
+  for (const it of docItems) {
+    if ((it.page || 0) !== pi || it.area) continue;
+    const r = itemBoxN(it), c = it.cover || r;
+    if (inArea(S, r.nx, r.ny) && inArea(S, r.nx + r.nw, r.ny + r.nh) && inArea(S, c.nx, c.ny) && inArea(S, c.nx + c.nw, c.ny + c.nh)) { S.joined.set(it.id, it.clip || null); it.area = S.aid; }
+  }
+  let blocks = await getTextBlocks(pi);
+  if (!blocks.length) blocks = await getOcrBlocks(pi);   // a scan: it is read first
+  if (selEdit !== S) return 0;
+  if (blocks.some(needsVisualMatch)) pageFontProfile(pi, blocks);
+  let n = 0;
+  for (let bi = 0; bi < blocks.length; bi++) {
+    const b = blocks[bi], bid = p.key + ":" + p.rot + ":" + bi, mid = b.ny + b.nh / 2;
+    if (mid < S.ny || mid > S.ny + S.nh || b.nx > S.nx + S.nw || b.nx + b.nw < S.nx) continue;
+    if (docItems.some((it) => it.blockId === bid)) continue;   // the whole line is already being edited
+    const words = wordSpans(b), pick = words.filter((w) => { const m = (w.x0 + w.x1) / 2; return m >= S.nx && m <= S.nx + S.nw; });
+    if (!pick.length) continue;
+    const a = pick[0].a, z = pick[pick.length - 1].z;
+    // words already opened by an earlier box stay as they are
+    if (docItems.some((it) => { if (!it.blockId || !it.blockId.startsWith(bid + "#")) return false; const [x, y] = it.blockId.slice(bid.length + 1).split("-").map(Number); return x < z && a < y; })) continue;
+    const whole = a === words[0].a && z === words[words.length - 1].z;
+    const sb = whole ? b : { ...b, str: b.str.slice(a, z), nx: pick[0].x0, nw: Math.max(pick[pick.length - 1].x1 - pick[0].x0, b.fsN * 0.3), parts: undefined };
+    const r = await buildTextEdit(pi, sb, whole ? bid : bid + "#" + a + "-" + z);
+    if (selEdit !== S) return n;
+    r.it.area = S.aid; docItems.push(r.it); afterTextEdit(r); n++;
+    // the box takes in the whole of every word it picked, and the cover around it
+    const c = r.it.cover, x1 = Math.max(S.nx + S.nw, c.nx + c.nw), y1 = Math.max(S.ny + S.nh, c.ny + c.nh);
+    S.nx = Math.max(0, Math.min(S.nx, c.nx)); S.ny = Math.max(0, Math.min(S.ny, c.ny)); S.nw = Math.min(1, x1) - S.nx; S.nh = Math.min(1, y1) - S.ny;
+  }
+  syncAreaClips();
+  return n;
+}
+function syncAreaClips() { const S = selEdit; if (S) for (const it of docItems) if (it.area === S.aid) it.clip = areaRect(S); }
+async function openSelEdit(pi, area) {
+  if (closeSelEdit()) render();
+  docItems.forEach((it) => { delete it.area; });   // left over from an earlier box (undo / redo)
+  const S = selEdit = { pi, ...areaRect(area), aid: "a" + Date.now().toString(36) + (selEditSeq++), joined: new Map(), busy: true };
+  selId = null; selDraw = null;
+  render();
+  let n = 0; try { n = await collectAreaPieces(); } catch (e) { console.warn("Select Edit:", e); }
+  if (selEdit !== S) return;
+  S.busy = false;
+  const mine = docItems.filter((it) => it.area === S.aid && it.tbox);
+  selId = mine.length === 1 ? mine[0].id : null;
+  render();
+  toast(n ? `${n === 1 ? "The text in the box is" : n + " pieces of text in the box are"} ready to change${n === 1 ? " — type over it" : " — click one to type"}. Everything outside the box is locked; press Done when you're finished.`
+    : "No text inside the box. Click inside it to add text; everything outside stays locked. Press Done when you're finished.");
+  // one piece: straight into it, all of it selected, so typing replaces it
+  if (mine.length === 1) requestAnimationFrame(() => {
+    const el = document.querySelector(`#ed_pages .ditem[data-id="${mine[0].id}"]`); if (!el || selEdit !== S) return;
+    startTboxEdit(mine[0], el); const td = el.querySelector(".tbtext");
+    if (td) { const r = document.createRange(); r.selectNodeContents(td); const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
+  });
+}
+// Done: pieces opened but not changed are dropped (the page keeps its own text there); the rest stay locked to the box
+function closeSelEdit() {
+  const S = selEdit; if (!S) return false;
+  const a = document.activeElement; if (a && a.isContentEditable && a.closest && a.closest("#ed_pages")) a.blur();
+  selEdit = null;
+  docItems = docItems.filter((it) => !(it.area === S.aid && it.tedit && teditPristine(it)));
+  for (const it of docItems) if (it.area === S.aid) {
+    delete it.area;
+    if (S.joined.has(it.id)) { const c = S.joined.get(it.id); if (c) it.clip = c; else delete it.clip; }
+    else it.clip = areaRect(S);
+  }
+  selId = null;
+  return true;
+}
+// Clear box: everything in the box is covered in its background colour; click in it to type something new
+function clearArea() {
+  const S = selEdit; if (!S) return;
+  const p = docPages[S.pi], [bg] = sampleBlockColors(p, areaRect(S));
+  docItems = docItems.filter((it) => it.area !== S.aid || !it.tedit);
+  docItems.push({ id: "it" + itemSeq++, type: "white", page: S.pi, nx: S.nx, ny: S.ny, nw: S.nw, ar: (S.nh / S.nw) / pageAspect(S.pi), color: bg, opacity: 1, signer: activeSigner, area: S.aid, clip: areaRect(S) });
+  selId = null; render(); toast("The box is cleared. Click inside it to type.");
+}
+// a click on empty space in the box: a text box there, in the font, size and colour of the text in the box
+function addAreaText(x, y) {
+  const S = selEdit; if (!S) return;
+  const near = docItems.filter((it) => it.area === S.aid && it.tbox && (it.text || "").trim()).sort((a, b) => Math.hypot(a.nx - x, a.ny - y) - Math.hypot(b.nx - x, b.ny - y))[0];
+  const it = addTextItem(x, y); if (!it) return;
+  it.area = S.aid; it.clip = areaRect(S);
+  if (near) {
+    if (near.pfont) it.pfont = near.pfont; else delete it.pfont;
+    it.ff = near.ff; it.fs = near.fs; it.color = near.color; if (near.bold != null) it.bold = near.bold; if (near.italic != null) it.italic = near.italic; if (near.ffOverride) it.ffOverride = true;
+  }
+  it.nw = Math.max(it.fs * 2, Math.min(0.3, S.nx + S.nw - x));
+  it.ar = (it.fs * (1.2 + 2 * TB_PAD)) / it.nw;
+  it.ny = Math.max(S.ny, y - itemBoxN(it).nh / 2);   // the line's middle where you clicked
+  render();
+}
+// an object locked in a box can't be moved out of it; one already reaching past an edge (a line typed longer than
+// its box) is never pulled back with a jump, it just can't go further out
+function keepInClip(it, ox, oy) {
+  const c = it.clip; if (!c) return;
+  const r = itemBoxN(it);
+  const loX = Math.min(c.nx, ox), hiX = Math.max(c.nx + c.nw - r.nw, ox), loY = Math.min(c.ny, oy), hiY = Math.max(c.ny + c.nh - r.nh, oy);
+  it.nx = Math.min(hiX, Math.max(loX, it.nx)); it.ny = Math.min(hiY, Math.max(loY, it.ny));
+}
+// on screen, an object locked in a box is cut at the box's edges (as it is in the saved file)
+function applyClipEl(el, it, dispW, dispH) {
+  const c = it.clip, ov = el.parentNode;
+  if (!c || (!dispW && !ov)) { const t = it.tbox ? el.querySelector(".tbtext") : el; if (t) t.style.clipPath = ""; return; }
+  if (!dispW) { dispW = ov.clientWidth || parseFloat(ov.style.width) || 1; dispH = ov.clientHeight || parseFloat(ov.style.height) || 1; }
+  const x = it.nx * dispW, y = it.ny * dispH, l = c.nx * dispW - x, r = (c.nx + c.nw) * dispW - x;
+  let t = c.ny * dispH - y, b = (c.ny + c.nh) * dispH - y, target = el;
+  if (it.tbox) { target = el.querySelector(".tbtext"); if (!target) return; const m = /translateY\(([-\d.e]+)px\)/.exec(target.style.transform || ""); if (m) { t -= +m[1]; b -= +m[1]; } }
+  else { const bx = itemBoxN(it); if (inArea(c, bx.nx, bx.ny) && inArea(c, bx.nx + bx.nw, bx.ny + bx.nh)) { el.style.clipPath = ""; return; } }
+  target.style.clipPath = `polygon(${l}px ${t}px, ${r}px ${t}px, ${r}px ${b}px, ${l}px ${b}px)`;
+}
+// typing past the box's edge: the box shows it, and the first time you are told why the end is cut off
+function noteClipOverflow(it, el) {
+  if (!it.clip) return;
+  const ov = el.parentNode, dispW = (ov && ov.clientWidth) || 1, over = it.nx + el.offsetWidth / dispW > it.clip.nx + it.clip.nw + 0.5 / dispW;
+  const box = document.querySelector("#ed_pages .selarea"); if (box && selEdit && it.area === selEdit.aid) box.classList.toggle("over", over);
+  applyClipEl(el, it);
+  if (over && !overWarnedArea.has(it.id)) { overWarnedArea.add(it.id); toast(selEdit && it.area === selEdit.aid ? "The text now runs past the box: the part outside isn't shown or saved. Drag the box's edge to make room, or shorten it." : "This text is locked to the box it was edited in: the part past the box isn't shown or saved. Unlock it in the bar above, or shorten it."); }
+}
+// drag out the box
+function startAreaSelect(e, ov, dispW, dispH, pi) {
+  e.preventDefault();
+  try { ov.setPointerCapture(e.pointerId); } catch (_) {}
+  const r = ov.getBoundingClientRect(), sx = e.clientX - r.left, sy = e.clientY - r.top;
+  const ghost = mk("div", { className: "selarea ghost" }); ghost.style.cssText = `left:${sx}px;top:${sy}px;width:0;height:0`; ov.appendChild(ghost);
+  let bx = sx, by = sy, bw = 0, bh = 0;
+  const mv = (ev) => {
+    const x = Math.max(0, Math.min(dispW, ev.clientX - r.left)), y = Math.max(0, Math.min(dispH, ev.clientY - r.top));
+    bx = Math.min(sx, x); by = Math.min(sy, y); bw = Math.abs(x - sx); bh = Math.abs(y - sy);
+    Object.assign(ghost.style, { left: bx + "px", top: by + "px", width: bw + "px", height: bh + "px" });
+  };
+  const up = () => {
+    ov.removeEventListener("pointermove", mv); ov.removeEventListener("pointerup", up); ghost.remove();
+    if (bw < 5 || bh < 5) { toast("Drag a box over the words you want to change."); return; }
+    openSelEdit(pi, { nx: bx / dispW, ny: by / dispH, nw: bw / dispW, nh: bh / dispH });
+  };
+  ov.addEventListener("pointermove", mv); ov.addEventListener("pointerup", up);
+}
+// the open box on its page: the dimmed, locked page around it, its edges (drag to resize) and its bar
+function selAreaEls(ov, dispW, dispH) {
+  const S = selEdit, x = S.nx * dispW, y = S.ny * dispH, w = S.nw * dispW, h = S.nh * dispH, pos = `left:${x}px;top:${y}px;width:${w}px;height:${h}px`;
+  const veil = mk("div", { className: "selveil" }), hole = mk("div"); hole.style.cssText = pos; veil.appendChild(hole);
+  const over = docItems.some((it) => it.area === S.aid && it.tbox && it.nx + it.nw > S.nx + S.nw + 0.5 / dispW);
+  const box = mk("div", { className: "selarea" + (S.busy ? " busy" : "") + (over ? " over" : "") + (w < 70 || h < 34 ? " small" : "") }); box.style.cssText = pos;
+  ["nw", "n", "ne", "e", "se", "s", "sw", "w"].forEach((k) => { const hd = mk("div", { className: "sahandle " + k, title: "Drag to make the box bigger or smaller" }); hd.onpointerdown = (e) => { e.preventDefault(); e.stopPropagation(); resizeArea(k, e, box, hole, dispW, dispH); }; box.appendChild(hd); });
+  const bar = mk("div", { className: "selbar" + (y < 46 ? " below" : "") });
+  bar.appendChild(mk("span", { className: "sblab" }, S.busy ? "Reading the text in the box…" : "Select Edit · outside the box is locked"));
+  const clear = mk("button", { type: "button", title: "Cover everything inside the box in its background colour, then click in it to type" }, "Clear box"); clear.onclick = clearArea;
+  const done = mk("button", { type: "button", className: "sbdone", title: "Finish (Esc or Enter): your changes stay inside the box" }, "Done"); done.onclick = () => { closeSelEdit(); render(); };
+  bar.append(clear, done); bar.onpointerdown = (e) => e.stopPropagation();
+  box.appendChild(bar);
+  ov.append(veil, box);
+}
+function resizeArea(k, e, box, hole, dispW, dispH) {
+  const S = selEdit; if (!S) return;
+  const h = e.target; try { h.setPointerCapture(e.pointerId); } catch (_) {}
+  const sx = e.clientX, sy = e.clientY, o = { x: S.nx * dispW, y: S.ny * dispH, w: S.nw * dispW, h: S.nh * dispH }; let n = { ...o };
+  const mv = (ev) => {
+    const dx = ev.clientX - sx, dy = ev.clientY - sy; n = { ...o };
+    if (k.includes("w")) { n.x = Math.max(0, Math.min(o.x + o.w - 8, o.x + dx)); n.w = o.x + o.w - n.x; }
+    if (k.includes("e")) n.w = Math.max(8, Math.min(dispW - o.x, o.w + dx));
+    if (k.includes("n")) { n.y = Math.max(0, Math.min(o.y + o.h - 8, o.y + dy)); n.h = o.y + o.h - n.y; }
+    if (k.includes("s")) n.h = Math.max(8, Math.min(dispH - o.y, o.h + dy));
+    [box, hole].forEach((x) => Object.assign(x.style, { left: n.x + "px", top: n.y + "px", width: n.w + "px", height: n.h + "px" }));
+  };
+  const up = () => {
+    h.removeEventListener("pointermove", mv); h.removeEventListener("pointerup", up);
+    if (selEdit !== S) return;
+    Object.assign(S, { nx: n.x / dispW, ny: n.y / dispH, nw: n.w / dispW, nh: n.h / dispH, busy: true });
+    syncAreaClips(); render();
+    collectAreaPieces().catch(() => 0).then(() => { if (selEdit !== S) return; S.busy = false; render(); });   // text the bigger box now takes in opens too
+  };
+  h.addEventListener("pointermove", mv); h.addEventListener("pointerup", up);
+}
+// while a box is open, the page around it is locked: clicks there do nothing
+function selEditGuard(e) {
+  const S = selEdit; if (!S || !e.target || !e.target.closest) return;
+  const pgEl = e.target.closest(".pg"); if (!pgEl) return;
+  if (e.target.closest(".selbar,.sahandle")) return;                       // the box's own bar and edges
+  const itEl = e.target.closest(".ditem"), it = itEl && docItems.find((x) => x.id === itEl.dataset.id);
+  if (it && it.area === S.aid) return;                                        // a piece in the box
+  const ov = pgEl.querySelector(".pgov"); if (!ov) return;
+  const r = ov.getBoundingClientRect(), x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
+  if (!itEl && +pgEl.dataset.page === S.pi && inArea(S, x, y)) return;      // empty space in the box
+  e.preventDefault(); e.stopPropagation();
+  if (e.type !== "pointerdown") return;
+  const box = document.querySelector("#ed_pages .selarea"); if (box) { box.classList.remove("flash"); void box.offsetWidth; box.classList.add("flash"); }
+  if (lockWarned !== S.aid) { lockWarned = S.aid; toast("Outside the box is locked while you edit. Press Done (or Esc) when you're finished, or drag the box's edges to take in more."); }
 }
 
 // ---- recognising a font from how text looks --------------------------------------------------------
@@ -2208,7 +2453,7 @@ function deleteSelection() {
   const it = selectedItem();
   if (it && it.tedit) {
     const c = it.cover;
-    docItems = docItems.map((x) => x.id === it.id ? { id: it.id, type: "white", page: it.page, blockId: it.blockId, nx: c.nx, ny: c.ny, nw: c.nw, ar: (c.nh / c.nw) / pageAspect(it.page), color: it.coverBg || "#fff", opacity: 1, signer: it.signer } : x);
+    docItems = docItems.map((x) => x.id === it.id ? { id: it.id, type: "white", page: it.page, blockId: it.blockId, nx: c.nx, ny: c.ny, nw: c.nw, ar: (c.nh / c.nw) / pageAspect(it.page), color: it.coverBg || "#fff", opacity: 1, signer: it.signer, ...(it.clip ? { clip: it.clip } : {}), ...(it.area ? { area: it.area } : {}) } : x);
     selId = null; render(); toast("Text removed."); return true;
   }
   if (selId) { deleteItem(selId); return true; }
@@ -2217,7 +2462,7 @@ function deleteSelection() {
 }
 function duplicateSelection() {
   const it = selectedItem();
-  if (it) { const c = { ...it, id: "it" + itemSeq++, nx: Math.min(0.95, it.nx + 0.02), ny: Math.min(0.95, it.ny + 0.02) }; delete c.blockId; delete c.cover; c.tedit = false; docItems.push(c); selId = c.id; render(); return; }
+  if (it) { const c = { ...it, id: "it" + itemSeq++, nx: Math.min(0.95, it.nx + 0.02), ny: Math.min(0.95, it.ny + 0.02) }; delete c.blockId; delete c.cover; delete c.clip; delete c.area; c.tedit = false; docItems.push(c); selId = c.id; render(); return; }
   const d = selectedDraw();
   if (d) { const c = JSON.parse(JSON.stringify(d)); c.id = "dr" + drawSeq++; shiftDraw(c, 0.02, 0.02); docDraws.push(c); selDraw = c.id; render(); }
 }
@@ -2312,9 +2557,13 @@ function renderDoc() {
     renderThumbs(); observePages();
     if (viewSingle) ensurePageImage(curPage);
   }
+  if (selEdit && !docPages[selEdit.pi]) selEdit = null;
+  if (!host.dataset.lockGuard) { host.dataset.lockGuard = "1"; ["pointerdown", "mousedown", "click", "dblclick"].forEach((ev) => host.addEventListener(ev, selEditGuard, true)); }
+  host.classList.toggle("seledit", !!selEdit);
   host.querySelectorAll(".pg").forEach((pg) => {
     const i = +pg.dataset.page, p = docPages[i]; if (!p) return;
     const dispW = parseFloat(pg.style.width), dispH = parseFloat(pg.style.height);
+    pg.classList.toggle("selpage", !!selEdit && selEdit.pi === i);
     // the page exactly as it is, straight and in its own colours: the Write tool's "Make it look scanned" is not drawn
     // on a document being edited (it tilted the page and washed out light shading); a scanned Look is chosen and
     // previewed in the download panel and only applied to the saved file
@@ -2330,8 +2579,9 @@ function renderDoc() {
     pendingFields.forEach((f) => { if (f.pi === i) ov.appendChild(pendingFieldEl(f, dispW, dispH)); });
     renderDraws(ov, dispW, dispH, i, false);
     renderWmMask(ov, i, dispW, dispH);
+    if (selEdit && selEdit.pi === i) selAreaEls(ov, dispW, dispH);
   });
-  document.body.classList.toggle("placing", edTool !== "select" && edTool !== "edittext");
+  document.body.classList.toggle("placing", edTool !== "select" && edTool !== "edittext" && !(edTool === "seledit" && selEdit));
   document.body.dataset.tool = edTool;
   syncItemUI(); updateEdChrome(); renderProps();
   requestAnimationFrame(fitTextBoxes);
@@ -2381,6 +2631,17 @@ function onPagePointerDown(e, ov, pi, dispW, dispH) {
   if (edTool === "wm-pick") { pickWmColor(e, ov, pi, dispW, dispH); return; }
   if (edTool === "sigpick") { startSigPick(e, ov, dispW, dispH, pi); return; }
   if (edTool === "wm-brush") { startWmBrush(e, ov, pi, dispW, dispH); return; }
+  if (edTool === "seledit") {
+    if (!selEdit) { startAreaSelect(e, ov, dispW, dispH, pi); return; }
+    if (selEdit.busy || pi !== selEdit.pi || e.target.closest(".ditem,.selbar,.sahandle")) return;
+    const r = ov.getBoundingClientRect(), x = (e.clientX - r.left) / dispW, y = (e.clientY - r.top) / dispH;
+    if (!inArea(selEdit, x, y)) return;
+    e.preventDefault();
+    // empty space in the box: the first click just stops typing / picking; the next one adds text there
+    if (editingId || selId) { const a = document.activeElement; if (a && a.isContentEditable) a.blur(); selId = null; render(); return; }
+    addAreaText(x, y);
+    return;
+  }
   if (DRAW_TOOLS.has(edTool)) { startDraw(e, ov, dispW, dispH, pi); return; }
   if (BOX_TOOLS.has(edTool)) { startBoxCreate(e, ov, dispW, dispH, pi); return; }
   if (CLICK_TOOLS.has(edTool)) {
@@ -2483,7 +2744,7 @@ function itemEl(it, dispW, dispH) {
   const w = it.nw * dispW, h = it.nw * dispW * it.ar;
   const el = document.createElement("div");
   const pristine = teditPristine(it);
-  el.className = "ditem" + (it.id === selId ? " sel" : "") + (it.tbox ? " tbox" : "") + (pristine ? " pristine" : "");
+  el.className = "ditem" + (it.id === selId ? " sel" : "") + (it.tbox ? " tbox" : "") + (it.tedit ? " tedit" : "") + (pristine ? " pristine" : "");
   el.dataset.id = it.id;
   el.style.cssText = `left:${it.nx * dispW}px;top:${it.ny * dispH}px;width:${w}px;height:${h}px;opacity:${it.opacity ?? 1};color:${itemColor(it)}`;
   if (w < 44 || h < 30) el.classList.add("small");
@@ -2526,8 +2787,9 @@ function itemEl(it, dispW, dispH) {
       el.innerHTML = `<div class="dtext" style="${extra}font-size:${h * 0.7}px;font-family:${fam}">${escapeHTML(it.text)}</div>`;
     }
   }
+  if (it.clip) applyClipEl(el, it, dispW, dispH);
   el.onpointerdown = (e) => {
-    if (edTool !== "select" && edTool !== "edittext") return;
+    if (edTool !== "select" && edTool !== "edittext" && !(edTool === "seledit" && selEdit && it.area === selEdit.aid)) return;
     if (e.target.closest(".dhandle,.dtrash,.notepop,.dgrip") || e.target.isContentEditable) return;
     e.preventDefault(); e.stopPropagation();
     closePops();
@@ -2599,6 +2861,7 @@ function startTboxEdit(it, el, cx, cy) {
     if (it.tedit && td.scrollWidth > el.clientWidth + 1) { el.style.width = td.scrollWidth + "px"; it.nw = td.scrollWidth / ovW; }
     if (td.scrollHeight > el.clientHeight + 1) { el.style.height = td.scrollHeight + "px"; it.fixedH = false; }
     it.ar = el.clientHeight / el.clientWidth;
+    if (it.clip) noteClipOverflow(it, el);
   };
   td.onpaste = (ev) => { ev.preventDefault(); const t = (ev.clipboardData || window.clipboardData).getData("text"); document.execCommand("insertText", false, it.tedit ? t.replace(/\s*\n\s*/g, " ") : t); };
   td.onblur = () => { td.removeAttribute("contenteditable"); editingId = null; if (it.official === "sig" && (it.text || "").trim() && it.text.trim() !== "Your Name") { TD.officialName = it.text.trim(); tightenTextBox(it); return; } render(); };
@@ -2694,7 +2957,7 @@ function startMove(it, el, e, dispW, dispH, wasSel, fromGrip) {
   let moved = false, tg = null, guides = null, dropPg = null;
   // objects can be dragged onto another page: the page being dragged from is lifted above the others, and the page
   // under the pointer is outlined; let go there and the object moves to that page (Edit Text lines stay with theirs)
-  const ownPg = el.closest(".pg"), canHop = !it.tedit;
+  const ownPg = el.closest(".pg"), canHop = !it.tedit && !it.clip;   // Edit Text lines and objects locked in a box stay on their page
   const pageUnder = (ev) => { if (!canHop) return null; const hit = document.elementsFromPoint(ev.clientX, ev.clientY).find((x) => x.classList && x.classList.contains("pg") && x.dataset.page != null && x !== ownPg); return hit || null; };
   const mv = (ev) => {
     if (!moved && Math.hypot(ev.clientX - sx, ev.clientY - sy) < 3) return;
@@ -2711,6 +2974,7 @@ function startMove(it, el, e, dispW, dispH, wasSel, fromGrip) {
     it.ny = Math.max(-0.1 - far, Math.min(0.98 + far, oy + (ev.clientY - sy) / dispH));
     // small moves go exactly where you put them: guides only snap on longer drags (and never with Alt, or with Snap off)
     if (guides) { if (ev.altKey || TD.snap === false || Math.hypot(ev.clientX - sx, ev.clientY - sy) < 16) guides.v.style.display = guides.h.style.display = "none"; else snapMove(it, el, tg, dispW, dispH, guides); }
+    if (it.clip) { keepInClip(it, ox, oy); applyClipEl(el, it, dispW, dispH); }   // locked in its box (Select Edit)
     el.style.left = it.nx * dispW + "px"; el.style.top = it.ny * dispH + "px";
   };
   const up = (ev) => {
@@ -3013,6 +3277,7 @@ function setEdMode(m) {
 function setEdTool(t) {
   closeDropdowns(); closePops();
   if (!t) t = "select";
+  if (selEdit && t !== "seledit") closeSelEdit();   // another tool: the open Select Edit box is done
   if (t.startsWith("panel:")) { openPanelTool(t.slice(6)); return; }
   if (t.startsWith("pw:")) { openPw(t.slice(3)); return; }
   if (t === "image") { setEdTool("select"); pickImageForDoc(); return; }
@@ -3033,12 +3298,13 @@ function setEdTool(t) {
   });
   if (workMode === "doc") render();
   if (t === "edittext") toast("Click any text on the page to edit it.");
+  if (t === "seledit" && !selEdit) toast("Drag a box over what you want to change. Only what's inside the box can change; the rest of the page stays locked.");
 }
 // Tools from the Tools menu / nav applied to the open document.
 const TOOL_MAP = {
   edit: ["edit", "select"], annotate: ["edit", "highlight"], highlight: ["edit", "highlight"], draw: ["edit", "pen"], addtext: ["edit", "text"],
   addimage: ["edit", "image"], whiteout: ["edit", "whiteout"], notes: ["edit", "note"], edittext: ["edit", "edittext"], redact: ["edit", "redact"],
-  watermark: ["edit", "panel:watermark"], crop: ["edit", "panel:crop"], scanlook: ["edit", "select", "scan"],
+  watermark: ["edit", "panel:watermark"], crop: ["edit", "panel:crop"], scanlook: ["edit", "select", "scan"], seledit: ["edit", "seledit"],
   sign: ["sign", "sig"], fillsign: ["sign", "text"], adddate: ["sign", "date"], forms: ["sign", "field:text"], fillform: ["sign", "formview"],
   write: ["sign", "handwrite"], handwrite: ["sign", "handwrite"], signature: ["sign", "sig", "signature"], sigimport: ["sign", "sig", "sigimport"],
   merge: ["organize", "pw:merge"], organize: ["organize"], rotate: ["organize"], delete: ["organize"], split: ["organize", "pw:split"], extract: ["organize", "pw:extract"], number: ["organize", "panel:number"],
@@ -3253,11 +3519,12 @@ function shapeUnderSomething(it) {
 }
 // move an object by one screen pixel (10 with Shift) without redrawing the page, so typing in it carries on
 function nudgeItem(it, key, big) {
-  const step = (big ? 10 : 1) / pageDispW(it.page || 0), asp = pageAspect(it.page || 0);
+  const step = (big ? 10 : 1) / pageDispW(it.page || 0), asp = pageAspect(it.page || 0), ox = it.nx, oy = it.ny;
   if (key === "ArrowLeft") it.nx -= step; else if (key === "ArrowRight") it.nx += step;
   else if (key === "ArrowUp") it.ny -= step * asp; else if (key === "ArrowDown") it.ny += step * asp; else return;
+  if (it.clip) keepInClip(it, ox, oy);   // locked in its box (Select Edit)
   const el = document.querySelector(`#ed_pages .ditem[data-id="${it.id}"]`);
-  if (el && el.parentNode) { el.style.left = it.nx * el.parentNode.clientWidth + "px"; el.style.top = it.ny * el.parentNode.clientHeight + "px"; syncPosBoxes(it); scheduleSnapshot(); }
+  if (el && el.parentNode) { el.style.left = it.nx * el.parentNode.clientWidth + "px"; el.style.top = it.ny * el.parentNode.clientHeight + "px"; if (it.clip) applyClipEl(el, it); syncPosBoxes(it); scheduleSnapshot(); }
   else render();
 }
 // exact position and size, in points from the page's top-left corner
@@ -3336,6 +3603,7 @@ function layerButtons(it) {
     pbtn(ICON_BGBOX, false, () => addBackgroundBox(it), "Add a background box behind it (covers what is under it)")];
   if (it.tbox) out.unshift(pbtn("⎁ Line up", false, () => lineUpBaseline(it), "Move the box up or down so its words sit on the same line as the text beside it"));
   if (it.tbox && !it.tedit) out.unshift(pbtn(ICON_TIGHT + " Fit box", false, () => tightenTextBox(it), "Auto fit: the box shrinks or grows to sit tight around its text (or double-click a resize dot)"));
+  if (it.clip && !(selEdit && it.area === selEdit.aid)) out.push(pbtn("🔒 Unlock", true, () => { delete it.clip; propsSig = ""; render(); toast("Unlocked: it can now go anywhere on the page."); }, "Locked to the box it was edited in (Select Edit): it can't move out of it and nothing past its edges is shown or saved. Click to unlock."));
   return out;
 }
 function renderProps() {
@@ -3960,6 +4228,7 @@ async function drawDocItemToCtx(ctx, it, W, H, res) {
   if (teditPristine(it)) return;   // clicked into but unchanged: the page keeps its own text
   const x = it.nx * W, y = it.ny * H, w = it.nw * W, h = it.nw * W * it.ar;
   ctx.save(); ctx.globalAlpha = it.opacity ?? 1;
+  if (it.clip) { const c = it.clip; ctx.beginPath(); ctx.rect(c.nx * W, c.ny * H, c.nw * W, c.nh * H); ctx.clip(); }   // locked in its box (Select Edit): nothing past its edges
   if (it.tbox) {
     if (it.tedit && it.cover) { const c = it.cover; ctx.save(); ctx.globalAlpha = 1; ctx.fillStyle = it.coverBg || "#fff"; ctx.fillRect(c.nx * W, c.ny * H, c.nw * W, c.nh * H); ctx.restore(); }
     const f = tboxFont(it), fsPx = it.fs * W, pad = it.tedit ? 0 : fsPx * TB_PAD;
@@ -6801,6 +7070,7 @@ function typingInField(e) { const t = e.target; return t && (t.isContentEditable
     if (mod && e.key === "-") { e.preventDefault(); zoomStep(-1); return; }
     if (mod && e.key === "0") { e.preventDefault(); setZoom(1); return; }
     if (typingInField(e)) return;
+    if (selEdit && (e.key === "Escape" || e.key === "Enter")) { e.preventDefault(); closeSelEdit(); render(); toast("Done — your changes stay inside the box."); return; }
     if (edMode === "organize") {
       if ((e.key === "Delete" || e.key === "Backspace") && orgSel.size) { e.preventDefault(); deletePages([...orgSel]); }
       if (mod && (e.key === "a" || e.key === "A")) { e.preventDefault(); docPages.forEach((_, i) => orgSel.add(i)); renderOrganize(); }
@@ -6857,7 +7127,8 @@ function typingInField(e) { const t = e.target; return t && (t.isContentEditable
   });
   window.__cal2SetWork = setWorkMode;
   window.__cal2HasDoc = () => !!doc;
-  window.__cal2Layers = () => docItems.map((o) => ({ id: o.id, type: o.type, page: o.page || 0, tbox: !!o.tbox, nx: o.nx, ny: o.ny, nw: o.nw, ar: o.ar, fs: o.fs, base: o.tbox ? tboxBaseline(o, pageDispW(o.page || 0)) : null }));
+  window.__cal2Layers = () => docItems.map((o) => ({ id: o.id, type: o.type, page: o.page || 0, tbox: !!o.tbox, tedit: !!o.tedit, text: o.text, nx: o.nx, ny: o.ny, nw: o.nw, ar: o.ar, fs: o.fs, base: o.tbox ? tboxBaseline(o, pageDispW(o.page || 0)) : null, clip: o.clip || null, area: o.area || null, cover: o.cover || null, pristine: teditPristine(o) }));
+  window.__cal2SelEdit = () => selEdit && { pi: selEdit.pi, nx: selEdit.nx, ny: selEdit.ny, nw: selEdit.nw, nh: selEdit.nh, busy: !!selEdit.busy, aid: selEdit.aid };
   window.__cal2Baselines = (pi) => (textBlocksReady.get(docPages[pi].key + ":" + docPages[pi].rot) || []).map((b) => b.nb);
   window.__cal2Pending = () => pendingFields.map((f) => ({ id: f.id, pi: f.pi, kind: f.it.fieldKind, nx: f.it.nx, ny: f.it.ny, nw: f.it.nw, nh: f.it.nw * f.it.ar * pageAspect(f.pi) }));
   window.__cal2Select = (id) => { selId = id; selDraw = null; render(); };

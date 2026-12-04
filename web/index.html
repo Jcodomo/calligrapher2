@@ -518,6 +518,34 @@
   .snapg.v{width:1px;top:0;bottom:0}.snapg.h{height:1px;left:0;right:0}
   .snapg.h.base{background:#16a34a;opacity:.8}
   .tblock:hover{border-color:var(--sel)!important;background:rgba(55,143,217,.08)}
+  /* Select Edit: the box being edited, the locked page around it */
+  .pgov .selarea{position:absolute;border:1.5px dashed #7c5cff;border-radius:2px;pointer-events:none;z-index:6;box-sizing:border-box}
+  .pgov .selarea.ghost{background:rgba(124,92,255,.08)}
+  .pgov .selarea.busy{border-style:dotted}
+  .pgov .selarea.over{border-color:#e08a00}
+  .pgov .selarea.flash{animation:selflash .5s ease 2}
+  @keyframes selflash{50%{box-shadow:0 0 0 3px rgba(124,92,255,.45)}}
+  .pgov .selveil{position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:5}
+  .pgov .selveil>div{position:absolute;box-shadow:0 0 0 4000px rgba(20,22,34,.22)}
+  .pgov .sahandle{position:absolute;width:10px;height:10px;background:#fff;border:1.5px solid #7c5cff;border-radius:2px;pointer-events:auto;box-sizing:border-box}
+  .pgov .sahandle.nw{left:-6px;top:-6px;cursor:nwse-resize}.pgov .sahandle.se{right:-6px;bottom:-6px;cursor:nwse-resize}
+  .pgov .sahandle.ne{right:-6px;top:-6px;cursor:nesw-resize}.pgov .sahandle.sw{left:-6px;bottom:-6px;cursor:nesw-resize}
+  .pgov .sahandle.n{left:calc(50% - 5px);top:-6px;cursor:ns-resize}.pgov .sahandle.s{left:calc(50% - 5px);bottom:-6px;cursor:ns-resize}
+  .pgov .sahandle.e{right:-6px;top:calc(50% - 5px);cursor:ew-resize}.pgov .sahandle.w{left:-6px;top:calc(50% - 5px);cursor:ew-resize}
+  .pgov .selbar{position:absolute;right:-2px;bottom:calc(100% + 8px);display:flex;align-items:center;gap:6px;padding:4px 4px 4px 10px;background:#1d1f2b;color:#fff;border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.28);pointer-events:auto;white-space:nowrap;font:500 12.5px/1 system-ui,sans-serif;z-index:7}
+  .pgov .selbar.below{bottom:auto;top:calc(100% + 8px)}
+  .pgov .selbar .sblab{opacity:.8;margin-right:4px}
+  .pgov .selbar button{border:0;border-radius:6px;padding:6px 10px;font:600 12.5px/1 system-ui,sans-serif;cursor:pointer;background:rgba(255,255,255,.12);color:#fff}
+  .pgov .selbar button:hover{background:rgba(255,255,255,.22)}
+  .pgov .selbar .sbdone{background:#7c5cff}.pgov .selbar .sbdone:hover{background:#6a4be8}
+  .pgov .selarea.small .sahandle{width:8px;height:8px}
+  .pgov .selarea.small .sahandle.n,.pgov .selarea.small .sahandle.s,.pgov .selarea.small .sahandle.e,.pgov .selarea.small .sahandle.w{display:none}
+  .pgov .selarea.small .sahandle.nw{left:-9px;top:-9px}.pgov .selarea.small .sahandle.ne{right:-9px;top:-9px}
+  .pgov .selarea.small .sahandle.sw{left:-9px;bottom:-9px}.pgov .selarea.small .sahandle.se{right:-9px;bottom:-9px}
+  #ed_pages.seledit .ditem.tedit .dhandle{display:none}
+  #ed_pages.seledit .pg:not(.selpage){opacity:.55}
+  body[data-tool=seledit] .pgov{cursor:crosshair}
+  body[data-tool=seledit] #ed_pages.seledit .pgov{cursor:text}
 
   /* organize grid (the open document's pages) */
   #org_grid{width:100%;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:20px;align-content:start;padding-bottom:40px}
@@ -836,6 +864,7 @@
     <div class="toolrow" data-mode="edit">
       <button class="tb on" data-tool="select" title="Select, move and resize"><svg class="i" viewBox="0 0 20 20"><path d="M5 3l11 6.3-5 1.3L8.5 16z"/></svg><span class="tl">Select</span></button>
       <button class="tb" data-tool="edittext" title="Click any text in the PDF to change or remove it"><svg class="i" viewBox="0 0 20 20"><rect x="2.5" y="3" width="15" height="14" rx="1"/><path d="M6.5 7h7M10 7v7"/></svg><span class="tl">Edit Text</span></button>
+      <button class="tb" data-tool="seledit" title="Select Edit: drag a box over part of the page and change only what is inside it; the rest of the page stays locked"><svg class="i" viewBox="0 0 20 20"><path d="M2.5 5V2.5H5M8 2.5h4M15 2.5h2.5V5M17.5 8v4M17.5 15v2.5H15M12 17.5H8M5 17.5H2.5V15M2.5 12V8" stroke-linecap="round"/><path d="M7.5 7.5h5M10 7.5v5.5"/></svg><span class="tl">Select Edit</span></button>
       <button class="tb" data-tool="recognize" title="Recognize text: check the text can be edited and searched, and read scanned pages (OCR) so every line can be changed"><svg class="i" viewBox="0 0 20 20"><path d="M3 6V3h3M14 3h3v3M17 14v3h-3M6 17H3v-3"/><path d="M6.5 7.5h7M10 7.5v6"/></svg><span class="tl">Recognize text</span></button>
       <button class="tb" data-tool="text" title="Add a text box"><svg class="i" viewBox="0 0 20 20"><path d="M4 5h12M10 5v11M7.5 16h5"/></svg><span class="tl">Add text</span></button>
       <div class="dd" data-dd="draw">
@@ -1302,7 +1331,7 @@ jumps over the lazy dog</textarea>
 <div id="toast" role="status" aria-live="polite"></div>
 
 <script src="./rapid-ocr.js?v=2"></script>
-<script type="module" src="./app.js?v=112"></script>
+<script type="module" src="./app.js?v=113"></script>
 <script type="module" src="./convert.js?v=1"></script>
 <script type="module" src="./shell.js?v=17"></script>
 </body>

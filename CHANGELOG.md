@@ -7,6 +7,13 @@ The same list is on the site at https://jcodomo.github.io/calligrapher2/changelo
 
 ## 2026-12-04
 
+### Editor
+- **Select Edit** (Edit & Annotate toolbar, after Edit Text). Drag a box over what you want to change, such as a name in the middle of a sentence, an amount in a table cell or a few lines. Only the words inside the box open for editing, in the PDF's own font and exactly where they are; the rest of the line is not touched. With a single piece, it is ready to type over at once.
+  - **Outside the box is locked until you press Done** (or Esc / Enter). The page around the box is dimmed, a click there does nothing, and objects there can't be picked or dragged.
+  - **Nothing made in the box reaches past its edges**, on screen or in the saved file. Covers are cut at the box, a longer word is cut at its edge (the box turns amber so you know; drag its edges to make room), and pieces can't be dragged out of it. Each piece stays locked to its box after Done; Unlock in the bar frees it.
+  - **Inside the box you can also add text.** Click empty space in the box to add a text box in the same font, size and colour as the text there. Clear box covers everything inside in its background colour (grey stays grey).
+  - Test: tools/stress-seledit.browser.js. On a sample statement, the saved page was identical to the original everywhere outside the boxes (0 pixels differ), and the new name started where the old one did.
+
 ### Fixes
 - **Pages being edited are shown straight, in their own colours.** With the Write tool's "Make it look scanned" switched on (it is remembered in the browser), the editor also drew that look on the document you were working on: the page was tilted by up to a degree or so and light grey shading (table headers, shaded cells) was washed out to near white. Clicks were also off by a few points on a tilted page, so a text box landed about 4 pt from where you clicked. Edit & Annotate and Fill & Sign now show every page exactly as it is, as other PDF editors do. The saved file was never affected: it uses the Look picked in the download panel (Clean unless you choose a scanned one), and the Write tool keeps its own scanned preview. Test: tools/stress-straight.browser.js.
 
