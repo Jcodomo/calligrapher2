@@ -1763,6 +1763,9 @@ function selAreaEls(ov, dispW, dispH) {
   bar.append(clear, done); bar.onpointerdown = (e) => e.stopPropagation();
   box.appendChild(bar);
   ov.append(veil, box);
+  // the bar sits on the box's right edge; near the page's left edge it would run off the page, so start it at the page edge instead
+  const fitBar = () => { const bw = bar.offsetWidth; if (bw && x + w + 2 < bw) { bar.style.right = "auto"; bar.style.left = -Math.min(x, Math.max(0, bw - dispW) + x) + "px"; } };
+  if (bar.isConnected) fitBar(); else requestAnimationFrame(fitBar);
 }
 function resizeArea(k, e, box, hole, dispW, dispH) {
   const S = selEdit; if (!S) return;

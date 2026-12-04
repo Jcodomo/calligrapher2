@@ -48,6 +48,7 @@ ok(name && Math.abs(name.nx * 612 - nameX0) < 0.8 && Math.abs(name.cover.nw * 61
 const td0 = await until(() => document.querySelector("#ed_pages .ditem.tbox .tbtext[contenteditable=true]"), 3000);
 ok(td0 && getSelection().toString() === A_NAME, `one piece: ready to type over, all of it selected (${JSON.stringify(getSelection().toString())})`);
 ok(document.querySelector("#ed_pages .selarea .selbar") && document.querySelector("#ed_pages .selveil"), "the box shows its bar (Done, Clear box) and the page around it is dimmed");
+{ await sleep(50); const br = document.querySelector("#ed_pages .selarea .selbar").getBoundingClientRect(), pr = R(); ok(br.left >= pr.left - 1 && br.right <= pr.right + 1, `the bar stays on the page for a box near its left edge (bar ${Math.round(br.left - pr.left)}px from the page edge)`); }
 // type the new name
 document.execCommand("insertText", false, "JOHN EXAMPLE"); await sleep(200);
 const td1 = document.querySelector("#ed_pages .ditem.tbox .tbtext[contenteditable=true]") || td0;

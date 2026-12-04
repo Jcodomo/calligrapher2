@@ -15,6 +15,7 @@ The same list is on the site at https://jcodomo.github.io/calligrapher2/changelo
   - Test: tools/stress-seledit.browser.js. On a sample statement, the saved page was identical to the original everywhere outside the boxes (0 pixels differ), and the new name started where the old one did.
 
 ### Fixes
+- **Select Edit's bar stays on the page.** For a box near the page's left edge (a name at the start of a line, say), the bar with Done and Clear box ran off the left side of the page and its label was cut off. It now starts at the page edge instead. Test: tools/stress-seledit.browser.js.
 - **Pages being edited are shown straight, in their own colours.** With the Write tool's "Make it look scanned" switched on (it is remembered in the browser), the editor also drew that look on the document you were working on: the page was tilted by up to a degree or so and light grey shading (table headers, shaded cells) was washed out to near white. Clicks were also off by a few points on a tilted page, so a text box landed about 4 pt from where you clicked. Edit & Annotate and Fill & Sign now show every page exactly as it is, as other PDF editors do. The saved file was never affected: it uses the Look picked in the download panel (Clean unless you choose a scanned one), and the Write tool keeps its own scanned preview. Test: tools/stress-straight.browser.js.
 
 ## 2026-12-02
