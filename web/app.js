@@ -2312,12 +2312,13 @@ function renderDoc() {
     renderThumbs(); observePages();
     if (viewSingle) ensurePageImage(curPage);
   }
-  const sp = scanParams(), filt = previewFilter(), tf = scanTransform();
   host.querySelectorAll(".pg").forEach((pg) => {
     const i = +pg.dataset.page, p = docPages[i]; if (!p) return;
     const dispW = parseFloat(pg.style.width), dispH = parseFloat(pg.style.height);
-    pg.style.filter = filt; pg.style.transform = tf;
-    pg.style.outline = (sp.on && sp.border) ? "6px solid rgba(22,19,14,0.9)" : ""; pg.style.outlineOffset = "-3px";
+    // the page exactly as it is, straight and in its own colours: the Write tool's "Make it look scanned" is not drawn
+    // on a document being edited (it tilted the page and washed out light shading); a scanned Look is chosen and
+    // previewed in the download panel and only applied to the saved file
+    pg.style.filter = ""; pg.style.transform = ""; pg.style.outline = "";
     const ov = pg.querySelector(".pgov"); ov.innerHTML = "";
     ov.onpointerdown = (e) => onPagePointerDown(e, ov, i, dispW, dispH);
     renderDraws(ov, dispW, dispH, i, true);
