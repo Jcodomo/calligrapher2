@@ -844,11 +844,12 @@ function rotatePage(i, dir) {
     if ((it.page || 0) !== i) continue;
     let wpx = it.nw * W, hpx = it.nw * W * it.ar;
     const [cx, cy] = rp(it.nx + wpx / W / 2, it.ny + hpx / H / 2);
-    if (isFreeAspect(it) && !it.tbox) [wpx, hpx] = [hpx, wpx];
+    if ((isFreeAspect(it) && !it.tbox) || it.type === "lift") [wpx, hpx] = [hpx, wpx];   // a moved area is part of the page: it turns with it
     it.nw = wpx / H; it.ar = hpx / wpx;
     it.nx = cx - it.nw / 2; it.ny = cy - hpx / W / 2;
     // a cover box swaps its width and height (normalised: new nw = old nh, new nh = old nw)
     if (it.cover) { const c = it.cover, [ccx, ccy] = rp(c.nx + c.nw / 2, c.ny + c.nh / 2); it.cover = { nx: ccx - c.nh / 2, ny: ccy - c.nw / 2, nw: c.nh, nh: c.nw }; }
+    if (it.type === "lift") for (const k of ["from", "box"]) if (it[k]) { const c = it[k], [ccx, ccy] = rp(c.nx + c.nw / 2, c.ny + c.nh / 2); it[k] = { nx: ccx - c.nh / 2, ny: ccy - c.nw / 2, nw: c.nh, nh: c.nw }; }
   }
   for (const d of docDraws) {
     if ((d.page || 0) !== i) continue;
@@ -1474,6 +1475,7 @@ function renderTextBlocks(ov, pi, dispW, dispH) {
     blocks.forEach((b, bi) => {
       const bid = p.key + ":" + p.rot + ":" + bi;
       if (docItems.some((it) => it.blockId === bid || (it.blockId && it.blockId.startsWith(bid + "#")))) return;   // being edited (whole, or words of it in Select Edit)
+      if (inLiftHole(pi, b.nx + b.nw / 2, b.ny + b.nh / 2)) return;   // moved away with Move area
       const t = document.createElement("div"); t.className = "tblock" + (b.ocr ? " ocr" : ""); t.title = b.ocr ? `Click to edit this text (read from the scan, ${b.conf}% sure)` : "Click to edit this text";
       t.style.cssText = `left:${b.nx * dispW - 2}px;top:${b.ny * dispH - 2}px;width:${b.nw * dispW + 4}px;height:${b.nh * dispH + 4}px`;
       t.onpointerdown = (e) => { e.preventDefault(); e.stopPropagation(); createTextEdit(pi, b, bid, e.clientX, e.clientY); };
@@ -1614,7 +1616,7 @@ async function collectAreaPieces() {
   const pi = S.pi, p = docPages[pi]; if (!p) return 0;
   // objects already wholly inside the box join it (one that only reaches into the box stays locked, untouched)
   for (const it of docItems) {
-    if ((it.page || 0) !== pi || it.area) continue;
+    if ((it.page || 0) !== pi || it.area || it.type === "lift") continue;
     const r = itemBoxN(it), c = it.cover || r;
     if (inArea(S, r.nx, r.ny) && inArea(S, r.nx + r.nw, r.ny + r.nh) && inArea(S, c.nx, c.ny) && inArea(S, c.nx + c.nw, c.ny + c.nh)) { S.joined.set(it.id, it.clip || null); it.area = S.aid; }
   }
@@ -1626,6 +1628,7 @@ async function collectAreaPieces() {
   for (let bi = 0; bi < blocks.length; bi++) {
     const b = blocks[bi], bid = p.key + ":" + p.rot + ":" + bi, mid = b.ny + b.nh / 2;
     if (mid < S.ny || mid > S.ny + S.nh || b.nx > S.nx + S.nw || b.nx + b.nw < S.nx) continue;
+    if (inLiftHole(pi, b.nx + b.nw / 2, mid)) continue;   // moved away with Move area
     if (docItems.some((it) => it.blockId === bid)) continue;   // the whole line is already being edited
     const words = wordSpans(b), pick = words.filter((w) => { const m = (w.x0 + w.x1) / 2; return m >= S.nx && m <= S.nx + S.nw; });
     if (!pick.length) continue;
@@ -1731,7 +1734,7 @@ function noteClipOverflow(it, el) {
   if (over && !overWarnedArea.has(it.id)) { overWarnedArea.add(it.id); toast(selEdit && it.area === selEdit.aid ? "The text now runs past the box: the part outside isn't shown or saved. Drag the box's edge to make room, or shorten it." : "This text is locked to the box it was edited in: the part past the box isn't shown or saved. Unlock it in the bar above, or shorten it."); }
 }
 // drag out the box
-function startAreaSelect(e, ov, dispW, dispH, pi) {
+function startAreaSelect(e, ov, dispW, dispH, pi, then) {
   e.preventDefault();
   try { ov.setPointerCapture(e.pointerId); } catch (_) {}
   const r = ov.getBoundingClientRect(), sx = e.clientX - r.left, sy = e.clientY - r.top;
@@ -1744,8 +1747,8 @@ function startAreaSelect(e, ov, dispW, dispH, pi) {
   };
   const up = () => {
     ov.removeEventListener("pointermove", mv); ov.removeEventListener("pointerup", up); ghost.remove();
-    if (bw < 5 || bh < 5) { toast("Drag a box over the words you want to change."); return; }
-    openSelEdit(pi, { nx: bx / dispW, ny: by / dispH, nw: bw / dispW, nh: bh / dispH });
+    if (bw < 5 || bh < 5) { toast(then === openSelMove ? "Drag a box around what you want to move." : "Drag a box over the words you want to change."); return; }
+    (then || openSelEdit)(pi, { nx: bx / dispW, ny: by / dispH, nw: bw / dispW, nh: bh / dispH });
   };
   ov.addEventListener("pointermove", mv); ov.addEventListener("pointerup", up);
 }
@@ -1790,18 +1793,276 @@ function resizeArea(k, e, box, hole, dispW, dispH) {
 }
 // while a box is open, the page around it is locked: clicks there do nothing
 function selEditGuard(e) {
-  const S = selEdit; if (!S || !e.target || !e.target.closest) return;
+  const S = selEdit, M = selMove; if ((!S && !M) || !e.target || !e.target.closest) return;
   const pgEl = e.target.closest(".pg"); if (!pgEl) return;
-  if (e.target.closest(".selbar,.sahandle")) return;                       // the box's own bar and edges
-  const itEl = e.target.closest(".ditem"), it = itEl && docItems.find((x) => x.id === itEl.dataset.id);
-  if (it && it.area === S.aid) return;                                        // a piece in the box
-  const ov = pgEl.querySelector(".pgov"); if (!ov) return;
-  const r = ov.getBoundingClientRect(), x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
-  if (!itEl && +pgEl.dataset.page === S.pi && inArea(S, x, y)) return;      // empty space in the box
+  if (e.target.closest(".selbar,.sahandle,.movearea")) return;             // the box's own bar and edges (Move area: the box itself)
+  if (S) {
+    const itEl = e.target.closest(".ditem"), it = itEl && docItems.find((x) => x.id === itEl.dataset.id);
+    if (it && it.area === S.aid) return;                                      // a piece in the box
+    const ov = pgEl.querySelector(".pgov"); if (!ov) return;
+    const r = ov.getBoundingClientRect(), x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
+    if (!itEl && +pgEl.dataset.page === S.pi && inArea(S, x, y)) return;    // empty space in the box
+  }
   e.preventDefault(); e.stopPropagation();
   if (e.type !== "pointerdown") return;
-  const box = document.querySelector("#ed_pages .selarea"); if (box) { box.classList.remove("flash"); void box.offsetWidth; box.classList.add("flash"); }
-  if (lockWarned !== S.aid) { lockWarned = S.aid; toast("Outside the box is locked while you edit. Press Done (or Esc) when you're finished, or drag the box's edges to take in more."); }
+  const box = document.querySelector("#ed_pages .selarea:not(.movefrom):not(.ghost)"); if (box) { box.classList.remove("flash"); void box.offsetWidth; box.classList.add("flash"); }
+  if (S && lockWarned !== S.aid) { lockWarned = S.aid; toast("Outside the box is locked while you edit. Press Done (or Esc) when you're finished, or drag the box's edges to take in more."); }
+  else if (!S && liftLockWarned !== M.id) { liftLockWarned = M.id; toast("Outside the box is locked while you move it. Press Done (or Esc) when it's in place."); }
+}
+
+// ---- Move area: drag a box around part of the page, then drag it where it goes ------------------------------
+// What is in the box moves as one piece: the page's own words, lines, pictures and signatures there, with your
+// objects and drawings on it. The spot it leaves is covered in the colour around it. "Everything below moves too"
+// takes the box down to the foot of the page, across its whole width, to push the rest of the page down (or pull it
+// up) and make room. While the box is open the rest of the page is locked, as in Select Edit.
+// The piece is a "lift" object: from (the area it was taken from), nx / ny / nw / ar (where it is now, the same size),
+// coverBg (the colour of the spot it left), carry / carryDraws (your objects and drawings that move with it), box
+// (the box as dragged) and below (Everything below moves too). Lifts are part of the page: they are drawn before
+// everything else, each cut from the page as the lifts before it left it, on screen and in the saved file alike.
+let selMove = null;          // the open box: { pi, id: its lift's id }
+let liftLockWarned = "", lastPagePt = null;
+const liftOf = (id) => docItems.find((it) => it.id === id && it.type === "lift");
+const liftOffset = (l) => ({ dx: l.nx - l.from.nx, dy: l.ny - l.from.ny });
+const liftH = (l) => l.nw * l.ar * pageAspect(l.page || 0);
+const rectHit = (a, b) => a.nx < b.nx + b.nw && a.nx + a.nw > b.nx && a.ny < b.ny + b.nh && a.ny + a.nh > b.ny;
+const rectIn = (a, b, t = 1e-6) => a.nx >= b.nx - t && a.ny >= b.ny - t && a.nx + a.nw <= b.nx + b.nw + t && a.ny + a.nh <= b.ny + b.nh + t;
+const inLiftHole = (pi, x, y) => docItems.some((it) => it.type === "lift" && !it.noHole && (it.page || 0) === pi && inArea(it.from, x, y));
+function drawRectN(d, pi) {
+  const [a, b, c, e] = drawBounds(d), r = (d.size || 0) / 2, ry = r * pageAspect(pi);
+  return { nx: a - r, ny: b - ry, nw: c - a + 2 * r, nh: e - b + 2 * ry };
+}
+// one of your objects moves by (dx, dy) of the page; its nested boxes are replaced, never changed (undo keeps the old ones)
+function shiftItemBy(o, dx, dy) {
+  o.nx += dx; o.ny += dy;
+  if (o.cover) o.cover = { ...o.cover, nx: o.cover.nx + dx, ny: o.cover.ny + dy };
+  if (o.clip) o.clip = { ...o.clip, nx: o.clip.nx + dx, ny: o.clip.ny + dy };
+}
+function moveLiftBy(l, dx, dy) {
+  if (!dx && !dy) return;
+  l.nx += dx; l.ny += dy;
+  const pi = l.page || 0, ids = new Set(l.carry || []), dids = new Set(l.carryDraws || []);
+  for (const o of docItems) if (o !== l && ids.has(o.id) && (o.page || 0) === pi) shiftItemBy(o, dx, dy);
+  for (const d of docDraws) if (dids.has(d.id) && (d.page || 0) === pi) shiftDraw(d, dx, dy);
+}
+// why an area can't be taken (a blur or a redaction it would cut through), or ""
+function liftBlocked(pi, rect) {
+  if (docDraws.some((d) => (d.page || 0) === pi && d.kind === "blur" && d.pts && d.pts.length && rectHit(drawRectN(d, pi), rect)))
+    return "The box takes in part of a blurred area. Leave the blur out of the box (or move the area first, then blur).";
+  if (docItems.some((o) => (o.page || 0) === pi && o.type === "redact" && rectHit(itemBoxN(o), rect) && !rectIn(itemBoxN(o), rect)))
+    return "The box cuts through a redaction. Take in all of it, or leave it out of the box.";
+  return "";
+}
+// the area a lift takes (before it moves): the colour of the spot it leaves, and your objects and drawings on it
+// (those wholly inside it go with it; one that only reaches into it, like a new paragraph laid over the top of it, stays)
+function liftArea(l, rect) {
+  const pi = l.page || 0, p = docPages[pi], [bg] = sampleBlockColors(p, rect);
+  Object.assign(l, { from: { ...rect }, nx: rect.nx, ny: rect.ny, nw: rect.nw, ar: (rect.nh / rect.nw) / pageAspect(pi), coverBg: bg });
+  const T = 0.001, inside = (o) => { const r = itemBoxN(o); return rectIn(r, rect, T) && (!o.cover || rectIn(o.cover, rect, T)); };
+  l.carry = docItems.filter((o) => o !== l && (o.page || 0) === pi && o.type !== "lift" && inside(o)).map((o) => o.id);
+  l.carryDraws = docDraws.filter((d) => (d.page || 0) === pi && d.kind !== "blur" && rectIn(drawRectN(d, pi), rect, T)).map((d) => d.id);
+}
+async function openSelMove(pi, area) {
+  if (closeSelMove()) render();
+  const rect = { nx: Math.max(0, area.nx), ny: Math.max(0, area.ny) };
+  rect.nw = Math.min(1, area.nx + area.nw) - rect.nx; rect.nh = Math.min(1, area.ny + area.nh) - rect.ny;
+  if (rect.nw <= 0.002 || rect.nh <= 0.002) return;
+  const why = liftBlocked(pi, rect); if (why) { toast(why); return; }
+  let p = null; try { p = await ensurePageImage(pi); } catch (_) {}
+  if (!p || !p.img || docPages[pi] !== p) { toast("This page isn't ready yet. Try again in a moment."); return; }
+  const l = { id: "it" + itemSeq++, type: "lift", page: pi, opacity: 1, signer: activeSigner, box: { ...rect }, below: false };
+  liftArea(l, rect);
+  docItems.push(l); selMove = { pi, id: l.id }; selId = null; selDraw = null;
+  render();
+  toast("Drag the box where it goes (arrow keys nudge it, Shift keeps it straight). \"Everything below moves too\" pushes the rest of the page down with it. Press Done when it's in place.");
+}
+// Done: a box that never moved is dropped; a moved one stays (drag it again any time with Select)
+function closeSelMove() {
+  const S = selMove; if (!S) return false;
+  selMove = null;
+  const l = liftOf(S.id);
+  if (l) { const o = liftOffset(l); if (Math.abs(o.dx) < 1e-7 && Math.abs(o.dy) < 1e-7) docItems = docItems.filter((x) => x !== l); }
+  selId = null;
+  return true;
+}
+// Put back: the piece and everything that moved with it go back where they were
+function putBackLift(l) {
+  if (!l) return;
+  const o = liftOffset(l); moveLiftBy(l, -o.dx, -o.dy);
+  docItems = docItems.filter((x) => x !== l);
+  if (selMove && selMove.id === l.id) selMove = null;
+  if (selId === l.id) selId = null;
+  render(); toast(l.noHole ? "Copy removed." : "Put back where it was.");
+}
+// Everything below moves too. On: the box runs from its top to the foot of the page, the full width; off: the box as dragged.
+// The piece keeps how far it has moved down (across too, when it is the box again).
+function setLiftBelow(l, on) {
+  const pi = l.page || 0, b = l.box, rect = on ? { nx: 0, ny: b.ny, nw: 1, nh: 1 - b.ny } : { ...b };
+  const why = liftBlocked(pi, rect); if (why) { toast(why); return false; }
+  const o = liftOffset(l);
+  moveLiftBy(l, -o.dx, -o.dy);
+  liftArea(l, rect); l.below = on;
+  moveLiftBy(l, on ? 0 : o.dx, o.dy);
+  return true;
+}
+// what moves on screen while the piece is dragged: the piece, what it carries (and their covers), the frame
+function liftEls(l, ov) {
+  const ids = new Set([l.id, ...(l.carry || [])]), dids = new Set(l.carryDraws || []);
+  return [...ov.querySelectorAll(".ditem")].filter((el) => ids.has(el.dataset.id))
+    .concat([...ov.querySelectorAll(".tcover[data-for]")].filter((el) => ids.has(el.dataset.for) && !el.classList.contains("lifthole")))
+    .concat([...ov.querySelectorAll("g[data-did]")].filter((g) => dids.has(g.dataset.did)))
+    .concat([...ov.querySelectorAll(".movearea,.selveil>div")]);
+}
+// drag the piece; a nearly straight drag up or down stays straight, and Shift keeps any drag straight
+function startLiftDrag(l, e, ov, dispW, dispH) {
+  e.preventDefault(); e.stopPropagation();
+  const cap = e.currentTarget; try { cap.setPointerCapture(e.pointerId); } catch (_) {}
+  const sx = e.clientX, sy = e.clientY, hN = liftH(l), els = liftEls(l, ov), pieceEl = ov.querySelector(`.ditem[data-id="${l.id}"]`);
+  let ddx = 0, ddy = 0, moved = false;
+  const mv = (ev) => {
+    let x = ev.clientX - sx, y = ev.clientY - sy;
+    if (!moved && Math.hypot(x, y) < 3) return;
+    moved = true;
+    if (l.below) x = 0;
+    else if (ev.shiftKey) { if (Math.abs(x) > Math.abs(y)) y = 0; else x = 0; }
+    else if (Math.abs(x) < 8 && Math.abs(y) > 3 * Math.abs(x)) x = 0;
+    const nx = Math.max(0.02 - l.nw, Math.min(0.98, l.nx + x / dispW)), ny = Math.max(0.02 - hN, Math.min(0.98, l.ny + y / dispH));
+    ddx = nx - l.nx; ddy = ny - l.ny;
+    const tx = ddx * dispW, ty = ddy * dispH;
+    for (const el of els) { if (el instanceof SVGElement) el.setAttribute("transform", `translate(${tx} ${ty})`); else el.style.transform = `translate(${tx}px,${ty}px)`; }
+    if (pieceEl) liftClipEl(pieceEl, { ...l, nx, ny }, dispW, dispH);
+  };
+  const up = () => {
+    cap.removeEventListener("pointermove", mv); cap.removeEventListener("pointerup", up); cap.removeEventListener("pointercancel", up);
+    if (moved) moveLiftBy(l, ddx, ddy);
+    render();
+  };
+  cap.addEventListener("pointermove", mv); cap.addEventListener("pointerup", up); cap.addEventListener("pointercancel", up);
+}
+function nudgeLift(l, key, big) {
+  if (!l) return;
+  const pi = l.page || 0, step = (big ? 10 : 1) / pageDispW(pi), asp = pageAspect(pi), hN = liftH(l);
+  let dx = key === "ArrowLeft" ? -step : key === "ArrowRight" ? step : 0, dy = key === "ArrowUp" ? -step * asp : key === "ArrowDown" ? step * asp : 0;
+  if (l.below) dx = 0;
+  dx = Math.max(0.02 - l.nw, Math.min(0.98, l.nx + dx)) - l.nx; dy = Math.max(0.02 - hN, Math.min(0.98, l.ny + dy)) - l.ny;
+  if (!dx && !dy) return;
+  moveLiftBy(l, dx, dy); render();
+}
+// one lift onto a page canvas g (W x H): its piece is cut from what g shows now, its old spot covered, the piece drawn
+// where it is now (also onto the canvases in `also`, the same size); returns the piece
+function paintLift(g, l, W, H, also) {
+  const f = l.from, sx = Math.round(f.nx * W), sy = Math.round(f.ny * H);
+  const sw = Math.max(1, Math.round((f.nx + f.nw) * W) - sx), sh = Math.max(1, Math.round((f.ny + f.nh) * H) - sy);
+  const piece = document.createElement("canvas"); piece.width = sw; piece.height = sh;
+  piece.getContext("2d").drawImage(g.canvas, sx, sy, sw, sh, 0, 0, sw, sh);
+  const dw = Math.max(1, Math.round(l.nw * W)), dh = Math.max(1, Math.round(l.nw * W * l.ar));
+  const w = Math.abs(dw - sw) <= 1 ? sw : dw, h = Math.abs(dh - sh) <= 1 ? sh : dh, x = Math.round(l.nx * W), y = Math.round(l.ny * H);
+  for (const c of [g].concat(also || [])) {
+    c.save(); c.globalAlpha = 1;
+    if (!l.noHole) { c.fillStyle = l.coverBg || "#ffffff"; c.fillRect(sx, sy, sw, sh); }
+    c.drawImage(piece, x, y, w, h); c.restore();
+  }
+  return piece;
+}
+// the saved page: every lift, in order, from the page as drawn so far (a see-through layer: from the page itself)
+async function drawLifts(ctx, pi, W, H, res, overlay) {
+  const lifts = docItems.filter((it) => it.type === "lift" && (it.page || 0) === pi); if (!lifts.length) return;
+  if (!overlay) { for (const l of lifts) paintLift(ctx, l, W, H); return; }
+  const g = (await sourceCanvas(pi, res)).getContext("2d");
+  for (const l of lifts) paintLift(g, l, W, H, [ctx]);
+}
+// on screen: each lift's piece, cut the same way from the page picture (redrawn only when a lift or the page changes)
+const liftShown = new Map();   // page index -> { key, img, map: lift id -> piece canvas }
+function liftPieces(pi, dispW, dispH) {
+  const p = docPages[pi], lifts = docItems.filter((it) => it.type === "lift" && (it.page || 0) === pi);
+  if (!p || !lifts.length) return null;
+  if (!p.img) { if (!p._loading) ensurePageImage(pi).then(() => render()).catch(() => {}); return null; }
+  const dpr = Math.min(2, window.devicePixelRatio || 1), W = Math.max(1, Math.round(dispW * dpr)), H = Math.max(1, Math.round(dispH * dpr));
+  const key = [p.key, p.rot, W, H, JSON.stringify(lifts.map((l) => [l.id, l.from, l.nx, l.ny, l.nw, l.ar, l.coverBg, !!l.noHole]))].join("|");
+  const hit = liftShown.get(pi); if (hit && hit.key === key && hit.img === p.img) return hit.map;
+  const cur = document.createElement("canvas"); cur.width = W; cur.height = H;
+  const g = cur.getContext("2d"); g.imageSmoothingQuality = "high"; g.drawImage(p.img, 0, 0, W, H);
+  const map = new Map();
+  for (const l of lifts) map.set(l.id, paintLift(g, l, W, H));
+  liftShown.set(pi, { key, img: p.img, map });
+  return map;
+}
+function liftHoleEl(l, dispW, dispH) {
+  const f = l.from, d = document.createElement("div"); d.className = "tcover lifthole"; d.dataset.for = l.id;
+  d.style.cssText = `left:${f.nx * dispW}px;top:${f.ny * dispH}px;width:${f.nw * dispW}px;height:${f.nh * dispH}px;background:${l.coverBg || "#fff"}`;
+  return d;
+}
+// a piece moved partly off the page shows only the part on the page (as in the saved file)
+function liftClipEl(el, l, dispW, dispH) {
+  const x = l.nx * dispW, y = l.ny * dispH, w = l.nw * dispW, h = l.nw * dispW * l.ar;
+  const t = Math.max(0, -y), r = Math.max(0, x + w - dispW), b = Math.max(0, y + h - dispH), lf = Math.max(0, -x);
+  el.style.clipPath = t || r || b || lf ? `inset(${t}px ${r}px ${b}px ${lf}px)` : "";
+}
+// is any of what the piece holds now off the page? (the parts past the page's edges, looked at where they came from)
+const liftInkMemo = new Map();
+function areaHasInk(p, r, bg) {
+  const key = p.key + ":" + p.rot + ":" + [r.nx, r.ny, r.nw, r.nh].map((v) => v.toFixed(4)).join(",") + ":" + bg;
+  if (liftInkMemo.has(key)) return liftInkMemo.get(key);
+  let ink = false;
+  try {
+    const x = Math.max(0, Math.floor(r.nx * p.w)), y = Math.max(0, Math.floor(r.ny * p.h)), w = Math.min(p.w - x, Math.ceil(r.nw * p.w)), h = Math.min(p.h - y, Math.ceil(r.nh * p.h));
+    if (w > 0 && h > 0) {
+      const c = document.createElement("canvas"); c.width = w; c.height = h; const g = c.getContext("2d", { willReadFrequently: true });
+      g.drawImage(p.img, x, y, w, h, 0, 0, w, h);
+      const d = g.getImageData(0, 0, w, h).data, hex = String(bg || "#ffffff").replace("#", ""), B = [0, 2, 4].map((k) => { const v = parseInt(hex.slice(k, k + 2), 16); return isNaN(v) ? 255 : v; });
+      let n = 0;
+      for (let k = 0; k < d.length; k += 4) if (Math.abs(d[k] - B[0]) + Math.abs(d[k + 1] - B[1]) + Math.abs(d[k + 2] - B[2]) > 90 && ++n > 3) { ink = true; break; }
+    }
+  } catch (_) {}
+  if (liftInkMemo.size > 400) liftInkMemo.clear();
+  liftInkMemo.set(key, ink);
+  return ink;
+}
+function liftOffPage(l) {
+  const p = docPages[l.page || 0]; if (!p || !p.img) return false;
+  const hN = liftH(l), f = l.from, kx = f.nw / l.nw, ky = f.nh / hN, parts = [];
+  if (l.ny + hN > 1) parts.push({ nx: f.nx, ny: f.ny + (1 - l.ny) * ky, nw: f.nw, nh: (l.ny + hN - 1) * ky });
+  if (l.ny < 0) parts.push({ nx: f.nx, ny: f.ny, nw: f.nw, nh: -l.ny * ky });
+  if (l.nx + l.nw > 1) parts.push({ nx: f.nx + (1 - l.nx) * kx, ny: f.ny, nw: (l.nx + l.nw - 1) * kx, nh: f.nh });
+  if (l.nx < 0) parts.push({ nx: f.nx, ny: f.ny, nw: -l.nx * kx, nh: f.nh });
+  return parts.some((r) => r.nw > 1e-4 && r.nh > 1e-4 && areaHasInk(p, r, l.coverBg));
+}
+// the open box on its page: the dimmed, locked page around it, where it was (dotted), the box (drag it) and its bar
+function selMoveEls(ov, dispW, dispH) {
+  const l = liftOf(selMove.id); if (!l) return;
+  const hN = liftH(l), x0 = Math.max(0, l.nx), y0 = Math.max(0, l.ny), x1 = Math.min(1, l.nx + l.nw), y1 = Math.min(1, l.ny + hN);
+  const x = x0 * dispW, y = y0 * dispH, w = Math.max(0, x1 - x0) * dispW, h = Math.max(0, y1 - y0) * dispH, pos = `left:${x}px;top:${y}px;width:${w}px;height:${h}px`;
+  const o = liftOffset(l), moved = Math.abs(o.dx) > 1e-7 || Math.abs(o.dy) > 1e-7, off = moved && liftOffPage(l);
+  if (moved) { const f = l.from, was = mk("div", { className: "selarea movefrom" }); was.style.cssText = `left:${f.nx * dispW}px;top:${f.ny * dispH}px;width:${f.nw * dispW}px;height:${f.nh * dispH}px`; ov.appendChild(was); }
+  const veil = mk("div", { className: "selveil" }), hole = mk("div"); hole.style.cssText = pos; veil.appendChild(hole);
+  const box = mk("div", { className: "selarea movearea" + (off ? " over" : ""), title: "Drag to move it (arrow keys nudge it)" }); box.style.cssText = pos;
+  box.onpointerdown = (e) => { if ((e.button && e.button !== 0) || e.target.closest(".selbar")) return; startLiftDrag(l, e, ov, dispW, dispH); };
+  const bar = mk("div", { className: "selbar" + (y < 46 ? (y + h + 46 < dispH ? " below" : " inside") : "") });
+  bar.appendChild(mk("span", { className: "sblab" }, off ? "Part of it now runs off the page" : moved ? "Move area · drag to adjust" : "Move area · drag it where it goes"));
+  const bl = mk("button", { type: "button", className: "sbtog" + (l.below ? " on" : ""), title: "Take everything from the top of the box to the foot of the page, across its whole width, and move it with the box: pushes the rest of the page down (or pulls it up) to make room" }, (l.below ? "☑" : "☐") + " Everything below moves too");
+  bl.setAttribute("aria-pressed", l.below ? "true" : "false");
+  bl.onclick = () => { if (setLiftBelow(l, !l.below)) { render(); toast(l.below ? "Everything from the top of the box down moves with it now. Drag down to make room." : "Only the box moves now."); } };
+  const back = mk("button", { type: "button", title: "Put it, and everything that moved with it, back where it was" }, "Put back"); back.onclick = () => putBackLift(l);
+  const done = mk("button", { type: "button", className: "sbdone", title: "Finish (Esc or Enter): it stays where it is" }, "Done"); done.onclick = () => { closeSelMove(); render(); };
+  bar.append(bl, back, done); bar.onpointerdown = (e) => e.stopPropagation();
+  box.appendChild(bar);
+  ov.append(veil, box);
+  const fitBar = () => { const bw = bar.offsetWidth; if (bw && x + w + 2 < bw) { bar.style.right = "auto"; bar.style.left = -Math.min(x, Math.max(0, bw - dispW) + x) + "px"; } };
+  if (bar.isConnected) fitBar(); else requestAnimationFrame(fitBar);
+}
+// where the pointer last was over a page (a pasted picture goes there)
+function trackPagePt(e) {
+  const pgEl = e.target && e.target.closest ? e.target.closest(".pg") : null, ov = pgEl && pgEl.querySelector(".pgov");
+  if (!ov) { lastPagePt = null; return; }
+  const r = ov.getBoundingClientRect(); if (!r.width || !r.height) return;
+  lastPagePt = { pi: +pgEl.dataset.page, x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height, t: Date.now() };
+}
+// a picture pasted (Ctrl+V) while a document is open goes on the page: where the pointer is over a page, otherwise
+// the middle of the page in view, about its own size on screen
+function pasteImageOnPage(f) {
+  if (selEdit || selMove || edTool !== "select") setEdTool("select");
+  const at = lastPagePt && docPages[lastPagePt.pi] && Date.now() - lastPagePt.t < 120000 ? lastPagePt : null;
+  if (at && at.pi !== curPage) setCurPage(at.pi, false);
+  insertImageFile(f, at, true);
 }
 
 // ---- recognising a font from how text looks --------------------------------------------------------
@@ -2435,7 +2696,7 @@ function pickImageForDoc() {
   inp.onchange = () => { const f = inp.files && inp.files[0]; if (f) insertImageFile(f); };
   inp.click();
 }
-function insertImageFile(f) {
+function insertImageFile(f, at, pasted) {
   if (!doc) return;
   const url = URL.createObjectURL(f), im = new Image();
   im.onload = () => {
@@ -2444,8 +2705,10 @@ function insertImageFile(f) {
     c.getContext("2d").drawImage(im, 0, 0, c.width, c.height);
     const src = c.toDataURL(/png|gif|webp|svg/i.test(f.type) ? "image/png" : "image/jpeg", 0.9);
     URL.revokeObjectURL(url);
-    pushItem({ type: "img", src, nw: 0.32, ar: c.height / c.width });
-    render(); toast("Image added — drag it into place, resize from a corner.");
+    let nw = 0.32;
+    if (pasted) { const cssW = im.naturalWidth / Math.max(1, window.devicePixelRatio || 1); nw = Math.max(0.05, Math.min(0.6, cssW * 0.75 / pagePts(at ? at.pi : curPage))); }   // about its size on screen
+    pushItem({ type: "img", src, nw, ar: c.height / c.width, ...(at ? { page: at.pi } : {}) }, at ? at.x : undefined, at ? at.y : undefined);
+    render(); toast(pasted ? "Picture pasted — drag it into place, resize from a corner." : "Image added — drag it into place, resize from a corner.");
   };
   im.onerror = () => toast("That picture could not be read.");
   im.src = url;
@@ -2454,6 +2717,7 @@ function deleteItem(id) { docItems = docItems.filter((i) => i.id !== id); if (se
 // Deleting edited PDF text leaves its cover, which removes the original words.
 function deleteSelection() {
   const it = selectedItem();
+  if (it && it.type === "lift") { putBackLift(it); return true; }   // a moved area: back where it was
   if (it && it.tedit) {
     const c = it.cover;
     docItems = docItems.map((x) => x.id === it.id ? { id: it.id, type: "white", page: it.page, blockId: it.blockId, nx: c.nx, ny: c.ny, nw: c.nw, ar: (c.nh / c.nw) / pageAspect(it.page), color: it.coverBg || "#fff", opacity: 1, signer: it.signer, ...(it.clip ? { clip: it.clip } : {}), ...(it.area ? { area: it.area } : {}) } : x);
@@ -2465,6 +2729,7 @@ function deleteSelection() {
 }
 function duplicateSelection() {
   const it = selectedItem();
+  if (it && it.type === "lift") { toast("A moved area can't be duplicated."); return; }
   if (it) { const c = { ...it, id: "it" + itemSeq++, nx: Math.min(0.95, it.nx + 0.02), ny: Math.min(0.95, it.ny + 0.02) }; delete c.blockId; delete c.cover; delete c.clip; delete c.area; c.tedit = false; docItems.push(c); selId = c.id; render(); return; }
   const d = selectedDraw();
   if (d) { const c = JSON.parse(JSON.stringify(d)); c.id = "dr" + drawSeq++; shiftDraw(c, 0.02, 0.02); docDraws.push(c); selDraw = c.id; render(); }
@@ -2561,30 +2826,34 @@ function renderDoc() {
     if (viewSingle) ensurePageImage(curPage);
   }
   if (selEdit && !docPages[selEdit.pi]) selEdit = null;
-  if (!host.dataset.lockGuard) { host.dataset.lockGuard = "1"; ["pointerdown", "mousedown", "click", "dblclick"].forEach((ev) => host.addEventListener(ev, selEditGuard, true)); }
-  host.classList.toggle("seledit", !!selEdit);
+  if (selMove && (!docPages[selMove.pi] || !liftOf(selMove.id))) selMove = null;   // (undone, or its page gone)
+  if (!host.dataset.lockGuard) { host.dataset.lockGuard = "1"; ["pointerdown", "mousedown", "click", "dblclick"].forEach((ev) => host.addEventListener(ev, selEditGuard, true)); host.addEventListener("pointermove", trackPagePt); host.addEventListener("pointerleave", () => { lastPagePt = null; }); }
+  host.classList.toggle("seledit", !!selEdit || !!selMove);
   host.querySelectorAll(".pg").forEach((pg) => {
     const i = +pg.dataset.page, p = docPages[i]; if (!p) return;
     const dispW = parseFloat(pg.style.width), dispH = parseFloat(pg.style.height);
-    pg.classList.toggle("selpage", !!selEdit && selEdit.pi === i);
+    pg.classList.toggle("selpage", (!!selEdit && selEdit.pi === i) || (!!selMove && selMove.pi === i));
     // the page exactly as it is, straight and in its own colours: the Write tool's "Make it look scanned" is not drawn
     // on a document being edited (it tilted the page and washed out light shading); a scanned Look is chosen and
     // previewed in the download panel and only applied to the saved file
     pg.style.filter = ""; pg.style.transform = ""; pg.style.outline = "";
     const ov = pg.querySelector(".pgov"); ov.innerHTML = "";
     ov.onpointerdown = (e) => onPagePointerDown(e, ov, i, dispW, dispH);
+    // areas moved with Move area are part of the page: under everything else (highlights and blur strokes too)
+    docItems.forEach((it) => { if ((it.page || 0) === i && it.type === "lift") { if (!it.noHole) ov.appendChild(liftHoleEl(it, dispW, dispH)); ov.appendChild(itemEl(it, dispW, dispH)); } });
     renderDraws(ov, dispW, dispH, i, true);
     renderFields(ov, dispW, dispH, p.fields || []);
     // covers for edited PDF text sit under everything else
     docItems.forEach((it) => { if ((it.page || 0) === i && it.tedit && it.cover && !teditPristine(it)) ov.appendChild(coverEl(it, dispW, dispH)); });
     if (edTool === "edittext") renderTextBlocks(ov, i, dispW, dispH);
-    docItems.forEach((it) => { if ((it.page || 0) === i) ov.appendChild(itemEl(it, dispW, dispH)); });
+    docItems.forEach((it) => { if ((it.page || 0) === i && it.type !== "lift") ov.appendChild(itemEl(it, dispW, dispH)); });
     pendingFields.forEach((f) => { if (f.pi === i) ov.appendChild(pendingFieldEl(f, dispW, dispH)); });
     renderDraws(ov, dispW, dispH, i, false);
     renderWmMask(ov, i, dispW, dispH);
     if (selEdit && selEdit.pi === i) selAreaEls(ov, dispW, dispH);
+    if (selMove && selMove.pi === i) selMoveEls(ov, dispW, dispH);
   });
-  document.body.classList.toggle("placing", edTool !== "select" && edTool !== "edittext" && !(edTool === "seledit" && selEdit));
+  document.body.classList.toggle("placing", edTool !== "select" && edTool !== "edittext" && !(edTool === "seledit" && selEdit) && !(edTool === "selmove" && selMove));
   document.body.dataset.tool = edTool;
   syncItemUI(); updateEdChrome(); renderProps();
   requestAnimationFrame(fitTextBoxes);
@@ -2643,6 +2912,10 @@ function onPagePointerDown(e, ov, pi, dispW, dispH) {
     // empty space in the box: the first click just stops typing / picking; the next one adds text there
     if (editingId || selId) { const a = document.activeElement; if (a && a.isContentEditable) a.blur(); selId = null; render(); return; }
     addAreaText(x, y);
+    return;
+  }
+  if (edTool === "selmove") {
+    if (!selMove) startAreaSelect(e, ov, dispW, dispH, pi, openSelMove);   // an open box takes its own drags; the rest of the page is locked
     return;
   }
   if (DRAW_TOOLS.has(edTool)) { startDraw(e, ov, dispW, dispH, pi); return; }
@@ -2747,7 +3020,7 @@ function itemEl(it, dispW, dispH) {
   const w = it.nw * dispW, h = it.nw * dispW * it.ar;
   const el = document.createElement("div");
   const pristine = teditPristine(it);
-  el.className = "ditem" + (it.id === selId ? " sel" : "") + (it.tbox ? " tbox" : "") + (it.tedit ? " tedit" : "") + (pristine ? " pristine" : "");
+  el.className = "ditem" + (it.id === selId ? " sel" : "") + (it.tbox ? " tbox" : "") + (it.type === "lift" ? " lift" : "") + (it.tedit ? " tedit" : "") + (pristine ? " pristine" : "");
   el.dataset.id = it.id;
   el.style.cssText = `left:${it.nx * dispW}px;top:${it.ny * dispH}px;width:${w}px;height:${h}px;opacity:${it.opacity ?? 1};color:${itemColor(it)}`;
   if (w < 44 || h < 30) el.classList.add("small");
@@ -2761,6 +3034,11 @@ function itemEl(it, dispW, dispH) {
   else if (it.type === "shape") el.innerHTML = shapeSVG(it, w, h);
   else if (it.type === "white") el.style.background = it.color || "#fff";
   else if (it.type === "redact") el.style.background = "#000";
+  else if (it.type === "lift") {
+    const pc = liftPieces(it.page || 0, dispW, dispH), piece = pc && pc.get(it.id);
+    if (piece) { const cv = document.createElement("canvas"); cv.width = piece.width; cv.height = piece.height; cv.getContext("2d").drawImage(piece, 0, 0); cv.style.cssText = "width:100%;height:100%;display:block;pointer-events:none"; el.appendChild(cv); }
+    liftClipEl(el, it, dispW, dispH);
+  }
   else if (it.type === "sigblock") {
     const dpr = Math.min(3, window.devicePixelRatio || 1), cv = document.createElement("canvas");
     cv.width = Math.max(1, Math.round(w * dpr)); cv.height = Math.max(1, Math.round(h * dpr)); cv.style.cssText = "width:100%;height:100%;display:block;pointer-events:none";
@@ -2800,12 +3078,13 @@ function itemEl(it, dispW, dispH) {
     selId = it.id; selDraw = null;
     document.querySelectorAll("#ed_pages .ditem.sel").forEach((x) => { if (x !== el) x.classList.remove("sel"); });
     el.classList.add("sel"); syncItemUI(); updateEdChrome(); renderProps();
+    if (it.type === "lift") { startLiftDrag(it, e, el.parentNode, dispW, dispH); return; }   // a moved area: what moved with it comes too
     startMove(it, el, e, dispW, dispH, wasSel);
   };
   if (isTextEditable(it)) el.ondblclick = () => { selId = it.id; startInlineEdit(it, el); };
   if (it.isField && it.fieldKind === "check") el.ondblclick = () => { it.checked = !it.checked; render(); };
   if (it.id === selId) {
-    const corners = isFreeAspect(it) ? ["nw", "n", "ne", "e", "se", "s", "sw", "w"] : ["nw", "ne", "sw", "se"];
+    const corners = it.type === "lift" ? [] : isFreeAspect(it) ? ["nw", "n", "ne", "e", "se", "s", "sw", "w"] : ["nw", "ne", "sw", "se"];
     corners.forEach((corner) => {
       const hd = document.createElement("div"); hd.className = "dhandle " + corner;
       hd.onpointerdown = (e) => { e.preventDefault(); e.stopPropagation(); startResize(it, el, corner, e, dispW, dispH); };
@@ -2817,7 +3096,7 @@ function itemEl(it, dispW, dispH) {
       g.onpointerdown = (e) => { e.preventDefault(); e.stopPropagation(); if (document.activeElement && document.activeElement.isContentEditable) document.activeElement.blur(); startMove(docItems.find((x) => x.id === it.id) || it, el, e, dispW, dispH, false, true); };
       el.appendChild(g);
     }
-    const tr = document.createElement("div"); tr.className = "dtrash"; tr.title = it.tedit ? "Remove this text" : "Delete"; tr.innerHTML = TRASH();
+    const tr = document.createElement("div"); tr.className = "dtrash"; tr.title = it.tedit ? "Remove this text" : it.type === "lift" ? "Put back where it was" : "Delete"; tr.innerHTML = TRASH();
     tr.onpointerdown = (e) => { e.preventDefault(); e.stopPropagation(); deleteSelection(); };
     el.appendChild(tr);
   }
@@ -3281,6 +3560,7 @@ function setEdTool(t) {
   closeDropdowns(); closePops();
   if (!t) t = "select";
   if (selEdit && t !== "seledit") closeSelEdit();   // another tool: the open Select Edit box is done
+  if (selMove && t !== "selmove") closeSelMove();   // (and the open Move area box)
   if (t.startsWith("panel:")) { openPanelTool(t.slice(6)); return; }
   if (t.startsWith("pw:")) { openPw(t.slice(3)); return; }
   if (t === "image") { setEdTool("select"); pickImageForDoc(); return; }
@@ -3302,12 +3582,13 @@ function setEdTool(t) {
   if (workMode === "doc") render();
   if (t === "edittext") toast("Click any text on the page to edit it.");
   if (t === "seledit" && !selEdit) toast("Drag a box over what you want to change. Only what's inside the box can change; the rest of the page stays locked.");
+  if (t === "selmove" && !selMove) toast("Drag a box around what you want to move, then drag it where it goes. The rest of the page stays locked while you do.");
 }
 // Tools from the Tools menu / nav applied to the open document.
 const TOOL_MAP = {
   edit: ["edit", "select"], annotate: ["edit", "highlight"], highlight: ["edit", "highlight"], draw: ["edit", "pen"], addtext: ["edit", "text"],
   addimage: ["edit", "image"], whiteout: ["edit", "whiteout"], notes: ["edit", "note"], edittext: ["edit", "edittext"], redact: ["edit", "redact"],
-  watermark: ["edit", "panel:watermark"], crop: ["edit", "panel:crop"], scanlook: ["edit", "select", "scan"], seledit: ["edit", "seledit"],
+  watermark: ["edit", "panel:watermark"], crop: ["edit", "panel:crop"], scanlook: ["edit", "select", "scan"], seledit: ["edit", "seledit"], selmove: ["edit", "selmove"],
   sign: ["sign", "sig"], fillsign: ["sign", "text"], adddate: ["sign", "date"], forms: ["sign", "field:text"], fillform: ["sign", "formview"],
   write: ["sign", "handwrite"], handwrite: ["sign", "handwrite"], signature: ["sign", "sig", "signature"], sigimport: ["sign", "sig", "sigimport"],
   merge: ["organize", "pw:merge"], organize: ["organize"], rotate: ["organize"], delete: ["organize"], split: ["organize", "pw:split"], extract: ["organize", "pw:extract"], number: ["organize", "panel:number"],
@@ -3649,6 +3930,12 @@ function renderProps() {
     add(opacityCell(() => it.opacity ?? 1, (v) => { it.opacity = v; }));
     add(pcell(selBox([["rect", "Rectangle"], ["ellipse", "Ellipse"]], it.shape, (v) => { it.shape = v; render(); }, "Shape")));
     add(dupDel()); return;
+  }
+  if (it && it.type === "lift") {
+    add(mk("div", { className: "phint" }, "Moved area: drag it to move it again (what moved with it comes too)."));
+    add(pcell(colorBtn(it.coverBg || "#ffffff", false, (c) => { it.coverBg = c; render(); }, "Colour of the space it left")));
+    add(pcell(pbtn("Put back", false, () => putBackLift(it), "Put it, and everything that moved with it, back where it was")));
+    return;
   }
   if (it && it.type === "white") { add(pcell(colorBtn(it.color || "#ffffff", false, (c) => { it.color = c; TD.whiteout.color = c; render(); }, "Cover colour"))); add(opacityCell(() => it.opacity ?? 1, (v) => { it.opacity = v; })); add(dupDel()); return; }
   if (it && it.type === "redact") { add(mk("div", { className: "phint" }, "Redaction — whatever is under the black box is removed from the downloaded PDF.")); add(dupDel()); return; }
@@ -4228,7 +4515,7 @@ function wrapLines(ctx, text, maxW) {
   return out;
 }
 async function drawDocItemToCtx(ctx, it, W, H, res) {
-  if (teditPristine(it)) return;   // clicked into but unchanged: the page keeps its own text
+  if (teditPristine(it) || it.type === "lift") return;   // clicked into but unchanged: the page keeps its own text (moved areas: drawLifts)
   const x = it.nx * W, y = it.ny * H, w = it.nw * W, h = it.nw * W * it.ar;
   ctx.save(); ctx.globalAlpha = it.opacity ?? 1;
   if (it.clip) { const c = it.clip; ctx.beginPath(); ctx.rect(c.nx * W, c.ny * H, c.nw * W, c.nh * H); ctx.clip(); }   // locked in its box (Select Edit): nothing past its edges
@@ -4340,12 +4627,13 @@ async function composePage(pi, res, mode = "all", opts = {}) {
       else { ctx.font = `${Math.min(h * 0.72, 18 * res)}px system-ui, sans-serif`; ctx.textBaseline = "middle"; ctx.fillText(String(v), x + 3, y + h / 2); }
     }
   }
+  await drawLifts(ctx, pi, W, H, res, mode === "overlay");   // areas moved with Move area: part of the page, under everything else
   if (mode !== "overlay") applyBlurDraws(ctx, W, H, pi);
   const asAnnots = !!opts.noAnnots;   // the editable download writes these as PDF comments instead
   if (!asAnnots) drawAnnToCanvas(ctx, W, H, ["highlight"], pi);
   for (const it of docItems) {
     if ((it.page || 0) !== pi) continue;
-    if (mode !== "all" && (it.isField || it.type === "note")) continue;
+    if (it.type === "lift" || (mode !== "all" && (it.isField || it.type === "note"))) continue;
     if (asAnnots && it.type === "shape" && !shapeUnderSomething(it)) continue;
     await drawDocItemToCtx(ctx, it, W, H, res);
   }
@@ -4977,7 +5265,15 @@ $("sig_match").onclick = () => {
 };
 document.addEventListener("paste", (e) => {
   const items = (e.clipboardData && e.clipboardData.items) || [];
-  for (const it of items) if (it.type && it.type.startsWith("image/")) { loadSigFile(it.getAsFile()); e.preventDefault(); break; }
+  let file = null;
+  for (const it of items) if (it.type && it.type.startsWith("image/")) { file = it.getAsFile(); if (file) break; }
+  if (!file) return;
+  // a document open in the editor: the picture goes on the page (typing in a box keeps its own paste)
+  if (workMode === "doc" && doc && document.body.dataset.route === "work" && edMode !== "organize" && !document.querySelector("dialog[open]")) {
+    if (typingInField(e)) return;
+    e.preventDefault(); pasteImageOnPage(file); return;
+  }
+  loadSigFile(file); e.preventDefault();
 });
 function loadSigFile(f) { if (f) openSigStudio(f); }
 
@@ -7074,20 +7370,22 @@ function typingInField(e) { const t = e.target; return t && (t.isContentEditable
     if (mod && e.key === "0") { e.preventDefault(); setZoom(1); return; }
     if (typingInField(e)) return;
     if (selEdit && (e.key === "Escape" || e.key === "Enter")) { e.preventDefault(); closeSelEdit(); render(); toast("Done — your changes stay inside the box."); return; }
+    if (selMove && (e.key === "Escape" || e.key === "Enter")) { e.preventDefault(); closeSelMove(); render(); toast("Done — it stays where you put it."); return; }
+    if (selMove && e.key.startsWith("Arrow")) { e.preventDefault(); nudgeLift(liftOf(selMove.id), e.key, e.shiftKey); return; }
     if (edMode === "organize") {
       if ((e.key === "Delete" || e.key === "Backspace") && orgSel.size) { e.preventDefault(); deletePages([...orgSel]); }
       if (mod && (e.key === "a" || e.key === "A")) { e.preventDefault(); docPages.forEach((_, i) => orgSel.add(i)); renderOrganize(); }
       return;
     }
     if (e.key === "Delete" || e.key === "Backspace") { if (deleteSelection()) e.preventDefault(); return; }
-    if ((e.ctrlKey || e.metaKey) && (e.key === "]" || e.key === "[") && selectedItem()) { e.preventDefault(); moveLayer(selectedItem(), e.key === "]" ? (e.shiftKey ? "top" : "up") : (e.shiftKey ? "bottom" : "down")); return; }
+    if ((e.ctrlKey || e.metaKey) && (e.key === "]" || e.key === "[") && selectedItem() && selectedItem().type !== "lift") { e.preventDefault(); moveLayer(selectedItem(), e.key === "]" ? (e.shiftKey ? "top" : "up") : (e.shiftKey ? "bottom" : "down")); return; }
     if (e.key === "Escape") { closeDropdowns(); closePops(); if (edTool !== "select") setEdTool("select"); else if (selId || selDraw) { selId = null; selDraw = null; render(); } return; }
     if (mod && (e.key === "d" || e.key === "D")) { e.preventDefault(); duplicateSelection(); return; }
     if (e.key === "PageDown" || (viewSingle && e.key === "ArrowRight" && !selId)) { e.preventDefault(); setCurPage(curPage + 1, true); return; }
     if (e.key === "PageUp" || (viewSingle && e.key === "ArrowLeft" && !selId)) { e.preventDefault(); setCurPage(curPage - 1, true); return; }
     const it = selectedItem();
     if (it && e.key.startsWith("Arrow")) {
-      e.preventDefault(); nudgeItem(it, e.key, e.shiftKey);
+      e.preventDefault(); if (it.type === "lift") nudgeLift(it, e.key, e.shiftKey); else nudgeItem(it, e.key, e.shiftKey);
     }
   });
   const stageEl = $("stage"), panelEl = $("panel");
@@ -7130,7 +7428,8 @@ function typingInField(e) { const t = e.target; return t && (t.isContentEditable
   });
   window.__cal2SetWork = setWorkMode;
   window.__cal2HasDoc = () => !!doc;
-  window.__cal2Layers = () => docItems.map((o) => ({ id: o.id, type: o.type, page: o.page || 0, tbox: !!o.tbox, tedit: !!o.tedit, text: o.text, nx: o.nx, ny: o.ny, nw: o.nw, ar: o.ar, fs: o.fs, base: o.tbox ? tboxBaseline(o, pageDispW(o.page || 0)) : null, clip: o.clip || null, area: o.area || null, cover: o.cover || null, pristine: teditPristine(o) }));
+  window.__cal2Layers = () => docItems.map((o) => ({ id: o.id, type: o.type, page: o.page || 0, tbox: !!o.tbox, tedit: !!o.tedit, text: o.text, nx: o.nx, ny: o.ny, nw: o.nw, ar: o.ar, fs: o.fs, base: o.tbox ? tboxBaseline(o, pageDispW(o.page || 0)) : null, clip: o.clip || null, area: o.area || null, cover: o.cover || null, from: o.from || null, pristine: teditPristine(o) }));
+  window.__cal2SelMove = () => { const l = selMove && liftOf(selMove.id); return l ? { pi: selMove.pi, id: l.id, from: { ...l.from }, nx: l.nx, ny: l.ny, nw: l.nw, ar: l.ar, below: !!l.below, carry: (l.carry || []).slice(), carryDraws: (l.carryDraws || []).slice(), coverBg: l.coverBg } : null; };
   window.__cal2SelEdit = () => selEdit && { pi: selEdit.pi, nx: selEdit.nx, ny: selEdit.ny, nw: selEdit.nw, nh: selEdit.nh, busy: !!selEdit.busy, aid: selEdit.aid };
   window.__cal2Baselines = (pi) => (textBlocksReady.get(docPages[pi].key + ":" + docPages[pi].rot) || []).map((b) => b.nb);
   window.__cal2Pending = () => pendingFields.map((f) => ({ id: f.id, pi: f.pi, kind: f.it.fieldKind, nx: f.it.nx, ny: f.it.ny, nw: f.it.nw, nh: f.it.nw * f.it.ar * pageAspect(f.pi) }));

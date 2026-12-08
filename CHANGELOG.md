@@ -5,6 +5,18 @@ OCR & fonts, Handwriting & signatures, Forms & signing, Site & layout, and Fixes
 The same list is on the site at https://jcodomo.github.io/calligrapher2/changelog.html
 (rebuilt with `node tools/changelog-page.mjs`).
 
+## 2026-12-08
+
+### Editor
+- **Move area** (Edit & Annotate toolbar, after Select Edit). Drag a box around part of the page, such as a letter's closing, signature and name, then drag the box where it should go. Everything in the box moves as one piece: the page's own words, lines, pictures and signatures there. The spot it leaves is covered in the colour around it, and the bar says what is happening.
+  - **Your own objects come along if they are wholly inside the box** (a picture or signature you placed there). One that only reaches into the box stays put, such as a new paragraph laid over the top of the closing.
+  - **Everything below moves too** (in the bar) takes the page from the top of the box down to its foot, across the full width, so dragging down pushes the rest of the page down to make room. If something would be pushed off the bottom of the page, the box turns amber and the bar says so.
+  - **The rest of the page is locked until you press Done** (or Esc / Enter), as in Select Edit. A nearly straight drag stays straight (Shift keeps any drag straight), and the arrow keys nudge the box a point at a time (Shift for 10). Put back returns it, and everything that moved with it.
+  - **Afterwards**, Select picks the moved area up again (what moved with it follows), and Delete puts it back. Undo works throughout.
+  - **The saved PDF matches the screen.** The moved part is drawn as a sharp picture (360 dpi) in its new place, under everything you added.
+  - Test: tools/stress-selmove.browser.js (sample letter). The closing, signature and name were saved 61 pt lower exactly as they were (0 of 101,037 points differ), the spot they left was clear, and the rest of the page was unchanged (0 points differ). It also checks a page saved as a picture because of a redaction.
+- **Paste pictures onto the page.** With a document open, Ctrl+V puts a copied picture or screenshot on the page under the pointer (or in the middle of the page in view), at about its size on screen. Drag it into place and resize it from a corner. While you are typing in a box or field, pasting still pastes text there. Outside the editor, a pasted picture still opens in the signature viewer as before.
+
 ## 2026-12-04
 
 ### Editor

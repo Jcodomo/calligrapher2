@@ -546,6 +546,15 @@
   #ed_pages.seledit .pg:not(.selpage){opacity:.55}
   body[data-tool=seledit] .pgov{cursor:crosshair}
   body[data-tool=seledit] #ed_pages.seledit .pgov{cursor:text}
+  /* Move area: the box being moved (drag it), where it was (dotted), the moved piece on the page */
+  .pgov .selarea.movearea{pointer-events:auto;cursor:move;background:rgba(124,92,255,.04)}
+  .pgov .selarea.movearea.over{background:rgba(224,138,0,.06)}
+  .pgov .selarea.movefrom{border-style:dotted;border-color:rgba(124,92,255,.55);background:none}
+  .pgov .selbar.inside{bottom:auto;top:8px;right:8px}
+  .pgov .selbar .sbtog.on{background:rgba(124,92,255,.6)}
+  .ditem.lift{cursor:move}
+  body[data-tool=selmove] .pgov{cursor:crosshair}
+  body[data-tool=selmove] #ed_pages.seledit .pgov{cursor:default}
 
   /* organize grid (the open document's pages) */
   #org_grid{width:100%;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:20px;align-content:start;padding-bottom:40px}
@@ -865,6 +874,7 @@
       <button class="tb on" data-tool="select" title="Select, move and resize"><svg class="i" viewBox="0 0 20 20"><path d="M5 3l11 6.3-5 1.3L8.5 16z"/></svg><span class="tl">Select</span></button>
       <button class="tb" data-tool="edittext" title="Click any text in the PDF to change or remove it"><svg class="i" viewBox="0 0 20 20"><rect x="2.5" y="3" width="15" height="14" rx="1"/><path d="M6.5 7h7M10 7v7"/></svg><span class="tl">Edit Text</span></button>
       <button class="tb" data-tool="seledit" title="Select Edit: drag a box over part of the page and change only what is inside it; the rest of the page stays locked"><svg class="i" viewBox="0 0 20 20"><path d="M2.5 5V2.5H5M8 2.5h4M15 2.5h2.5V5M17.5 8v4M17.5 15v2.5H15M12 17.5H8M5 17.5H2.5V15M2.5 12V8" stroke-linecap="round"/><path d="M7.5 7.5h5M10 7.5v5.5"/></svg><span class="tl">Select Edit</span></button>
+      <button class="tb" data-tool="selmove" title="Move area: drag a box around part of the page, then drag it where it goes; Everything below moves too pushes the rest of the page down to make room. The rest of the page stays locked while you move it"><svg class="i" viewBox="0 0 20 20"><path d="M2.5 5V2.5H5M8 2.5h4M15 2.5h2.5V5M17.5 8v1.5M2.5 8v1.5" stroke-linecap="round"/><path d="M10 6v11M6.5 13.5L10 17l3.5-3.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="tl">Move area</span></button>
       <button class="tb" data-tool="recognize" title="Recognize text: check the text can be edited and searched, and read scanned pages (OCR) so every line can be changed"><svg class="i" viewBox="0 0 20 20"><path d="M3 6V3h3M14 3h3v3M17 14v3h-3M6 17H3v-3"/><path d="M6.5 7.5h7M10 7.5v6"/></svg><span class="tl">Recognize text</span></button>
       <button class="tb" data-tool="text" title="Add a text box"><svg class="i" viewBox="0 0 20 20"><path d="M4 5h12M10 5v11M7.5 16h5"/></svg><span class="tl">Add text</span></button>
       <div class="dd" data-dd="draw">
@@ -881,7 +891,7 @@
       </div>
       <button class="tb" data-tool="whiteout" title="Cover anything with a white box"><svg class="i" viewBox="0 0 20 20"><rect x="3" y="5.5" width="14" height="9" rx="1"/><path d="M6 10h8" stroke-dasharray="1.5 2"/></svg><span class="tl">Whiteout</span></button>
       <button class="tb" data-tool="redact" title="Black out content so it's removed for good"><svg class="i" viewBox="0 0 20 20"><path d="M3 6h14" stroke-width="3"/><path d="M3 10h6" stroke-width="3"/><path d="M3 14h14"/></svg><span class="tl">Redact</span></button>
-      <button class="tb" data-tool="image" title="Insert an image"><svg class="i" viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="1.5"/><circle cx="7.5" cy="8.5" r="1.5"/><path d="M4 15l4.5-4.5 3 3 2-2 3 3"/></svg><span class="tl">Image</span></button>
+      <button class="tb" data-tool="image" title="Insert an image (or paste one with Ctrl+V)"><svg class="i" viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="1.5"/><circle cx="7.5" cy="8.5" r="1.5"/><path d="M4 15l4.5-4.5 3 3 2-2 3 3"/></svg><span class="tl">Image</span></button>
       <button class="tb" data-tool="note" title="Sticky note"><svg class="i" viewBox="0 0 20 20"><path d="M4 4h12v8l-4 4H4z"/><path d="M12 16v-4h4"/></svg><span class="tl">Note</span></button>
       <button class="tb" data-tool="wm" title="Remove a watermark from this PDF or picture"><svg class="i" viewBox="0 0 20 20"><path d="M8 3h4v5l3 3v2H5v-2l3-3z"/><path d="M3 3l14 14"/></svg><span class="tl">Remove watermark</span></button>
       <button class="tb" data-tool="fonts" title="Find the fonts this PDF uses and save them for your own text"><svg class="i" viewBox="0 0 20 20"><path d="M3 16L8 4l5 12M5 12h6"/><path d="M14 9h4M16 7v4"/></svg><span class="tl">Save fonts</span></button>
@@ -1331,7 +1341,7 @@ jumps over the lazy dog</textarea>
 <div id="toast" role="status" aria-live="polite"></div>
 
 <script src="./rapid-ocr.js?v=2"></script>
-<script type="module" src="./app.js?v=114"></script>
+<script type="module" src="./app.js?v=115"></script>
 <script type="module" src="./convert.js?v=1"></script>
 <script type="module" src="./shell.js?v=17"></script>
 </body>
