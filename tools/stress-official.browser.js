@@ -1,7 +1,7 @@
-// Official signature / Official date: your own Quickhand signature fonts and Stamp Modern date font load, the name is
+// Official signature / Official date: your own Quickhand signature fonts and the Date Stamp Serif date stamp load, the name is
 // typed and remembered, styles switch, Line up works, and the saved PDF / Editable PDF match the screen. Sample data only.
 // Needs web/_t/enc/plain.pdf (tools/locked-pdfs/make-base.browser.js). Run as an async function body in the app page.
-// Official signature / Official date: your Quickhand signature fonts and Stamp Modern for dates. Sample data only.
+// Official signature / Official date: your Quickhand signature fonts and Date Stamp Serif for dates. Sample data only.
 for (let i = 0; i < 80 && !window.__cal2AppReady; i++) await new Promise((r) => setTimeout(r, 250));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (f, ms = 15000) => { const t = performance.now(); while (performance.now() - t < ms) { const v = await f(); if (v) return v; await sleep(80); } return null; };
@@ -57,7 +57,7 @@ for (const fmt of ["pdf", "fill"]) {
   ov().dispatchEvent(new PointerEvent("pointerdown", { clientX: R().left + 380 / k(), clientY: R().top + 470 / k(), bubbles: true, pointerId: 1, buttons: 1 })); await sleep(900);
   const dt = window.__cal2Layers().filter((o) => o.type === "text" && !o.tbox).pop(), dEl = document.querySelector(`#ed_pages .ditem[data-id="${dt.id}"] .dtext`);
   const dfam = dEl && getComputedStyle(dEl).fontFamily;
-  ok(dEl && /Stamp Modern/.test(dfam) && document.fonts.check('20px "Stamp Modern"', "0123"), `${fmt}: the date is in Stamp Modern, font loaded (${dEl && dEl.textContent})`);
+  ok(dEl && /Date Stamp Serif/.test(dfam) && document.fonts.check('20px "Date Stamp Serif"', "0123"), `${fmt}: the date is in Date Stamp Serif, font loaded (${dEl && dEl.textContent})`);
   ok(dEl && /^\d\d\/\d\d\/\d{4} \| \d{1,2}:\d\d [AP]M \w+$/.test(dEl.textContent), `${fmt}: date and time read like 12/02/2026 | 3:05 PM EST`);
   // the date's baseline and left edge on screen
   const dTxt = dEl.textContent, wrap = document.createElement("span"); wrap.textContent = dTxt; const m2 = mk(); wrap.appendChild(m2); dEl.textContent = ""; dEl.appendChild(wrap); const dBase = (m2.getBoundingClientRect().top - R().top) * k(); dEl.textContent = dTxt;
@@ -78,7 +78,7 @@ for (const fmt of ["pdf", "fill"]) {
   const dr = rows(dX0, dX0 + (dX1 - dX0) * 0.075, dBase - 14, dBase + 6); let last = -1; dr.forEach((n, i) => { if (n > 2) last = i; });
   const savedB = (Math.round((dBase - 14) * S) + last + 1) / S;
   const tIt = (await pg0.getTextContent()).items.find((t) => /SAMPLE PURCHASE/.test(t.str)), tB = vp.height - tIt.transform[5], tr = rows(tIt.transform[4] + 1, tIt.transform[4] + 40, tB - 14, tB + 6); let tl = -1; tr.forEach((n, i) => { if (n > 2) tl = i; }); const bias = (Math.round((tB - 14) * S) + tl + 1) / S - tB;
-  const fsPt = parseFloat(getComputedStyle(document.querySelector(`#ed_pages .ditem[data-id="${dt.id}"] .dtext`)).fontSize) * k(), cx = document.createElement("canvas").getContext("2d"); cx.font = "100px 'Stamp Modern'"; const over = cx.measureText(dTxt.slice(0, 2)).actualBoundingBoxDescent / 100 * fsPt;
+  const fsPt = parseFloat(getComputedStyle(document.querySelector(`#ed_pages .ditem[data-id="${dt.id}"] .dtext`)).fontSize) * k(), cx = document.createElement("canvas").getContext("2d"); cx.font = "100px 'Date Stamp Serif'"; const over = cx.measureText(dTxt.slice(0, 2)).actualBoundingBoxDescent / 100 * fsPt;
   ok(last >= 0 && Math.abs(savedB - dBase - over - bias) <= 0.3, `${fmt}: the saved date sits on the line the screen shows (digits reach ${(savedB - dBase).toFixed(2)}pt below it; the font's own digits dip ${over.toFixed(2)}pt; the same measurement on the PDF's own capitals reads ${bias.toFixed(2)}pt)`);
   const dInk = rows(dX0 - 2, dX1 + 30, dBase - 14, dBase + 4), cols = (() => { let a = 1e9, z = -1; for (let y = Math.round((dBase - 12) * S); y < Math.round((dBase + 3) * S); y++) { const px = g.getImageData(Math.round((dX0 - 2) * S), y, Math.round((dX1 - dX0 + 32) * S), 1).data; for (let i = 0; i < px.length; i += 4) if (px[i] + px[i + 1] + px[i + 2] < 450) { const x = i / 4; if (x < a) a = x; if (x > z) z = x; } } return (z - a) / S; })();
   ok(Math.abs(cols - (dX1 - dX0)) < Math.max(2, (dX1 - dX0) * 0.06), `${fmt}: the saved date is as wide as on screen (${cols.toFixed(1)} vs ${(dX1 - dX0).toFixed(1)}pt), so it is in the same font`);

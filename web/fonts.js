@@ -56,11 +56,13 @@ const LIB = [
   ["Quickhand Loose", "Handwriting", "local", "", "QuickhandSignature-Loose.ttf"],
   ["Quickhand Narrow", "Handwriting", "local", "", "QuickhandSignature-Narrow.ttf"],
   ["Stamp Modern", "Serif", "local", "'Century Schoolbook', Tinos", "StampModern-Regular.ttf"],
+  // C059 (URW++ base 35, a Century Schoolbook design; AGPL-3.0, see web/fonts/custom/C059-NOTICE.txt): the date stamp face
+  ["Date Stamp Serif", "Serif", "local", "'Century Schoolbook', Tinos", "C059-Roman.otf", "C059-Bold.otf"],
 ];
 const GENERIC = { Sans: "sans-serif", Serif: "serif", Mono: "monospace", Display: "sans-serif", Handwriting: "cursive" };
-export const FONT_LIB = LIB.map(([name, cat, axes, extra, file]) => ({
+export const FONT_LIB = LIB.map(([name, cat, axes, extra, file, boldFile]) => ({
   // "google" = fetched on demand (from Google Fonts, or from web/fonts/custom when `url` is set)
-  name, cat, axes, google: axes !== "sys", url: file ? "./fonts/custom/" + file : null,
+  name, cat, axes, google: axes !== "sys", url: file ? "./fonts/custom/" + file : null, urlBold: boldFile ? "./fonts/custom/" + boldFile : null,
   css: `"${name}"${extra ? ", " + extra : ""}, ${GENERIC[cat]}`,
 }));
 export const FONT_CATS = ["Your PDFs", "Sans", "Serif", "Mono", "Display", "Handwriting"];
@@ -101,8 +103,10 @@ export function ensureFont(name) {
   if (!f || !f.google) return Promise.resolve(false);
   if (loading.has(f.name)) return loading.get(f.name);
   if (f.url) {
-    const p = new FontFace(f.name, `url("${f.url}")`).load()
-      .then((ff) => { document.fonts.add(ff); return true; }).catch(() => false);
+    // a shipped font may have a bold file too: it is the family's weight 700 (otherwise bold is drawn heavier)
+    const face = (u, w) => new FontFace(f.name, `url("${u}")`, { weight: w }).load().then((ff) => { document.fonts.add(ff); return true; });
+    const p = Promise.all([face(f.url, "400"), f.urlBold ? face(f.urlBold, "700").catch(() => false) : true])
+      .then(([ok]) => ok).catch(() => false);
     loading.set(f.name, p);
     return p;
   }
@@ -136,6 +140,8 @@ const MAP = [
   [/ocr-?[ab]\b|letter ?gothic|prestige ?elite/i, "Courier Prime"], [/memphis|clarendon/i, "Roboto Slab"],
   [/helvetica ?neue|neue ?haas|^inter/i, "Inter"],
   [/arial|helvetica|liberation ?sans|arimo|nimbus ?sans|swiss/i, "Arimo"],
+  // before the Times rule: "CenturySchoolbook-Roman" ends in "Roman"
+  [/century ?schoolbook|new ?century|schlbk|c059/i, "Date Stamp Serif"],
   [/times|liberation ?serif|tinos|nimbus ?rom|roman ?(std|pro)?$/i, "Tinos"],
   [/courier|liberation ?mono|cousine|nimbus ?mono/i, "Cousine"],
   [/calibri|carlito/i, "Carlito"], [/cambria|caladea/i, "Caladea"], [/georgia|gelasio/i, "Gelasio"],
@@ -143,7 +149,7 @@ const MAP = [
   [/trebuchet/i, "Fira Sans"], [/century ?gothic|avant ?garde|questrial/i, "Questrial"], [/futura|jost/i, "Jost"], [/gill ?sans/i, "Lato"],
   [/myriad|source ?sans/i, "Source Sans 3"], [/frutiger|univers|hind/i, "Hind"], [/palatino|book ?antiqua|palladio|pagella/i, "Crimson Text"],
   [/baskerville/i, "Libre Baskerville"], [/caslon/i, "Libre Caslon Text"], [/bodoni|didot|playfair/i, "Playfair Display"],
-  [/franklin/i, "Libre Franklin"], [/minion|crimson/i, "Crimson Pro"], [/bookman|bitter/i, "Bitter"], [/century ?schoolbook|new ?century|old ?standard/i, "Old Standard TT"],
+  [/franklin/i, "Libre Franklin"], [/minion|crimson/i, "Crimson Pro"], [/bookman|bitter/i, "Bitter"], [/old ?standard/i, "Old Standard TT"],
   [/consolas|menlo|monaco|dejavu ?sans ?mono|roboto ?mono/i, "Roboto Mono"], [/lucida ?console/i, "Cousine"], [/source ?serif/i, "Source Serif 4"],
   [/source ?code/i, "Source Code Pro"], [/franklin ?gothic/i, "Libre Franklin"], [/rockwell|zilla/i, "Zilla Slab"],
   [/brush ?script|edwardian|vivaldi|kunstler/i, "Great Vibes"], [/segoe ?script|lucida ?handwriting/i, "Dancing Script"], [/comic/i, "Patrick Hand"],

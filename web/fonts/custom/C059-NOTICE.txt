@@ -1,0 +1,14 @@
+C059-Roman.otf and C059-Bold.otf
+
+These are the C059 fonts (a Century Schoolbook design) from the URW++ base 35
+font set, unchanged:
+  Copyright 2014 by (URW)++ Design & Development
+  https://github.com/ArtifexSoftware/urw-base35-fonts
+
+They are licensed under the GNU Affero General Public License, version 3. The
+full licence text is in C059-LICENSE-AGPL-3.0.txt next to this file, and the
+font files themselves are their source.
+
+Ghost Calligrapher uses them for the "Date Stamp Serif" date stamp style
+(dates are spaced 0.07 em, with lining, even-width figures) and as the closest
+match for Century Schoolbook text in PDFs.

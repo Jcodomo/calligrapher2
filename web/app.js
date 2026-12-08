@@ -4,7 +4,7 @@
 import { initPdfEditor } from "./pdfedit.js?v=55";
 import { saveRecent, saveRecentWork, listRecents, getRecent, delRecent, makeRecentCard, listMemory, saveMemory, forgetMemory } from "./recents.js?v=3";
 import { primeFromStrokes, supportedChar } from "./neural.js?v=2";
-import { FONT_LIB, FONT_CATS, fontEntry, ensureFont, ensureFontsIn, matchPdfFont, addUserFont, removeUserFont } from "./fonts.js?v=5";
+import { FONT_LIB, FONT_CATS, fontEntry, ensureFont, ensureFontsIn, matchPdfFont, addUserFont, removeUserFont } from "./fonts.js?v=6";
 import { scanPdfWatermarks, removePdfWatermarks, eraseColor, inpaint, pageBackground } from "./watermark.js?v=2";
 import { pdfjsReady, pdfLibReady, warmPdfLibs, prefetchOn, canvasBytes } from "./libs.js?v=2";
 import { stripEditedText, putWordsBack } from "./pdftext.js?v=3";
@@ -253,9 +253,15 @@ const DOC_FONTS = [
   { name: "Serif", css: "Georgia, 'Times New Roman', serif" },
   { name: "Sans", css: "system-ui, Arial, sans-serif" },
   { name: "Mono", css: "'Courier New', ui-monospace, monospace" },
+  // the date stamp: C059 (a Century Schoolbook design) with lining, even-width figures, letters spaced 0.07 em (`ls`).
+  // New fonts go at the end: an object stores its font's number, so inserting one would change older objects' fonts.
+  { name: "Date stamp serif", css: "'Date Stamp Serif', 'Century Schoolbook', serif", ls: 0.07 },
 ];
+const docFontIx = (name) => Math.max(0, DOC_FONTS.findIndex((f) => f.name === name));
+const DATE_FONT = docFontIx("Date stamp serif"), SANS_FONT = docFontIx("Sans"), MONO_FONT = docFontIx("Mono");
+const DATE_INK = "#111111";   // the date stamp's ink
 // our shipped fonts are small local files: load them up front so text and dates draw in them at once
-["Quickhand Cursive", "Quickhand Cursive Fine", "Quickhand Regular", "Quickhand Bold", "Stamp Modern"].forEach((n) => ensureFont(n));
+["Quickhand Cursive", "Quickhand Cursive Fine", "Quickhand Regular", "Quickhand Bold", "Stamp Modern", "Date Stamp Serif"].forEach((n) => ensureFont(n));
 // New-hand history (revert to the previous seed) + saved hands (localStorage).
 let handHistory = [];
 // (saved styles live under cal2_styles; see "saved signatures and handwriting styles")
@@ -659,7 +665,7 @@ const TOOL_HINTS = {
   seledit: "Drag a box over what you want to change — only the words inside it open, in their own font. The rest of the page stays locked until Done.",
   text: "Click on the page where the text box should go.", sig: "Click on the page to place your signature. Type it in the side panel.",
   handwrite: "Click on the page to write the side panel's text in handwriting.", date: "Click on the page to add the date.",
-  osig: "Click on the page to sign: the name in your Quickhand signature font.", odate: "Click on the page to add the date and time in your Stamp Modern font.",
+  osig: "Click on the page to sign: the name in your Quickhand signature font.", odate: "Click on the page to add the date stamp: the date (and time) in Date Stamp Serif.",
   check: "Click each box to tick it.", note: "Click on the page to stick a note.",
   "field:text": "Click to add a fillable text field.", "field:date": "Click to add a date field.", "field:check": "Click to add a checkbox field.", "field:sig": "Click to add a signature field.",
   "shape:rect": "Drag on the page to draw a rectangle.", "shape:ellipse": "Drag on the page to draw an ellipse.",
@@ -2323,10 +2329,11 @@ function localTzAbbr() {
   try { const m = new Date().toLocaleTimeString("en-US", { timeZoneName: "short" }).match(/[A-Z]{2,5}$/); return (m && m[0]) || "UTC"; }
   catch { return "UTC"; }
 }
-function fmtStamp(dateStr, timeStr, tz) {
+function fmtStamp(dateStr, timeStr, tz, noTime) {
   const [y, m, d] = (dateStr || "").split("-").map(Number);
   let [hh, mm] = (timeStr || "0:0").split(":").map(Number);
   if (!y || !m || !d) return "";
+  if (noTime) return `${pad2(m)}/${pad2(d)}/${y}`;
   const ap = hh >= 12 ? "PM" : "AM";
   let h12 = hh % 12; if (h12 === 0) h12 = 12;
   return `${pad2(m)}/${pad2(d)}/${y} | ${h12}:${pad2(mm || 0)} ${ap} ${tz}`;
@@ -2335,17 +2342,39 @@ function nowParts() {
   const now = new Date();
   return { date: `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`, time: `${pad2(now.getHours())}:${pad2(now.getMinutes())}`, tz: localTzAbbr() };
 }
+const stampText = (it) => fmtStamp(it.date, it.time, it.tz, it.noTime);
+// A date's box hugs its text, at the same height (so the same size of type): the date and time, or the date alone.
+// keepCentre: refit in place once the font has arrived (a new date is centred on the click).
+let fitCtx = null;
+function fitDateBox(it, keepCentre) {
+  if (!it || !it.isDate || it.isField || !it.text) return;
+  const f = DOC_FONTS[it.font || 0] || DOC_FONTS[0], H = it.nw * it.ar, fs = H * 0.7;   // box height and type size, in page widths
+  fitCtx = fitCtx || document.createElement("canvas").getContext("2d");
+  fitCtx.font = `100px ${f.css}`; try { fitCtx.letterSpacing = (f.ls || 0) * 100 + "px"; } catch (_) {}
+  const nw = Math.min(0.98, (fitCtx.measureText(it.text).width / 100) * fs + fs * 0.12);
+  if (!(nw > 0.01)) return;
+  const cx = it.nx + it.nw / 2;
+  it.nw = nw; it.ar = H / nw;
+  if (keepCentre && it.nx != null) it.nx = Math.max(0, Math.min(1 - nw, cx - nw / 2));
+}
+// a new date: fitted before it is placed when its font is in, and again (in place) when the font arrives
+function placeDate(props, x, y) {
+  const o = { type: "text", isDate: true, nw: 0.36, ar: 0.11, font: DATE_FONT, ...props };
+  o.text = stampText(o); fitDateBox(o);
+  const it = pushItem(o, x, y);
+  ensureFontsIn(DOC_FONTS[it.font].css).then(() => { if (!docItems.includes(it)) return; fitDateBox(it, true); render(); });
+  return it;
+}
 function addDateItem(x, y) {
   if (!doc) return null;
-  const { date, time, tz } = signMoment();
-  const it = pushItem({ type: "text", isDate: true, date, time, tz, nw: 0.36, ar: 0.11, text: fmtStamp(date, time, tz), font: 6 }, x, y);
+  const it = placeDate({ ...signMoment(), noTime: !!TD.dateOnly }, x, y);
   render(); return it;
 }
 // ---- Official signature / Official date: the name typed in your own Quickhand handwriting font, and the date
-// and time in your Stamp Modern font. The signature is a text box (so Fit box, Line up, layers and exact placing
-// all work); the date is a normal date (it keeps the document's one signing time).
+// stamp: the date (and time) in Date Stamp Serif, spaced 0.07 em, in #111 ink. The signature is a text box (so Fit
+// box, Line up, layers and exact placing all work); the date is a normal date (it keeps the document's one signing
+// time). Older documents' official dates keep Stamp Modern, which is still in the font list.
 const OFFICIAL_SIG_FONTS = ["Quickhand Cursive", "Quickhand Cursive Fine", "Quickhand Regular", "Quickhand Fine", "Quickhand Bold", "Quickhand Upright", "Quickhand Loose", "Quickhand Narrow"];
-const OFFICIAL_DATE_FONT = DOC_FONTS.findIndex((f) => /Stamp Modern/.test(f.name));
 const OFF = { sigFont: "Quickhand Cursive", pt: 22, ink: "#1d2b53" };
 function addOfficialSig(x, y) {
   if (!doc) return null;
@@ -2363,9 +2392,7 @@ function addOfficialSig(x, y) {
 }
 function addOfficialDate(x, y) {
   if (!doc) return null;
-  const { date, time, tz } = signMoment();
-  const it = pushItem({ type: "text", isDate: true, official: "date", date, time, tz, nw: 0.36, ar: 0.11, text: fmtStamp(date, time, tz), font: OFFICIAL_DATE_FONT >= 0 ? OFFICIAL_DATE_FONT : 6, color: OFF.ink }, x, y);
-  ensureFont("Stamp Modern").then(() => render());
+  const it = placeDate({ ...signMoment(), official: "date", noTime: !!TD.dateOnly, color: DATE_INK }, x, y);
   render(); return it;
 }
 // ---- signing block: "Signed by", the signature, the printed name and the document's signing code ---------------
@@ -2461,17 +2488,17 @@ async function matchSignatureFont(it, pi, box) {
 function markGlyph(m) { return m === "x" ? "X" : "✓"; }
 function addCheckItem(x, y) {
   if (!doc) return null;
-  const it = pushItem({ type: "text", isMark: true, mark: "check", nw: 0.045, ar: 1, text: "✓", font: 5 }, x, y);
+  const it = pushItem({ type: "text", isMark: true, mark: "check", nw: 0.045, ar: 1, text: "✓", font: SANS_FONT }, x, y);
   render(); return it;
 }
 // Form-builder fields: real AcroForm fields in the editable download, boxes when flattened.
 function addFieldItem(kind, x, y) {
   if (!doc) return null;
   let it;
-  if (kind === "date") { const { date, time, tz } = signMoment(); it = pushItem({ type: "text", isField: true, fieldKind: "date", isDate: true, label: "Date", date, time, tz, text: fmtStamp(date, time, tz), nw: 0.36, ar: 0.12, font: 6 }, x, y); }
-  else if (kind === "check") it = pushItem({ type: "text", isField: true, fieldKind: "check", label: "", checked: false, text: "", nw: 0.04, ar: 1, font: 5 }, x, y);
+  if (kind === "date") { const { date, time, tz } = signMoment(); it = pushItem({ type: "text", isField: true, fieldKind: "date", isDate: true, label: "Date", date, time, tz, text: fmtStamp(date, time, tz), nw: 0.36, ar: 0.12, font: MONO_FONT }, x, y); }
+  else if (kind === "check") it = pushItem({ type: "text", isField: true, fieldKind: "check", label: "", checked: false, text: "", nw: 0.04, ar: 1, font: SANS_FONT }, x, y);
   else if (kind === "sig") it = pushItem({ type: "text", isField: true, fieldKind: "sig", label: "Signature", text: "", nw: 0.3, ar: 0.16, font: 0 }, x, y);
-  else it = pushItem({ type: "text", isField: true, fieldKind: "text", label: "Text", text: "", nw: 0.28, ar: 0.14, font: 5 }, x, y);
+  else it = pushItem({ type: "text", isField: true, fieldKind: "text", label: "Text", text: "", nw: 0.28, ar: 0.14, font: SANS_FONT }, x, y);
   render();
   if (kind === "text" || kind === "sig") focusInlineEdit(it.id);
   return it;
@@ -2505,8 +2532,8 @@ async function findFormFields(list) {
       ...pendingFields.filter((f) => f.pi === pi).map((f) => ({ x: f.it.nx * W, y: f.it.ny * H, w: f.it.nw * W, h: f.it.nw * W * f.it.ar }))];
     const free = (x, y, w, h) => !taken.some((t) => x < t.x + t.w && x + w > t.x && y < t.y + t.h && y + h > t.y);
     const add = (box, it) => { taken.push(box); found.push({ id: "pf" + itemSeq++, pi, it: { ...it, nx: box.x / W, ny: box.y / H, nw: box.w / W, ar: box.h / box.w } }); };
-    const textField = (box) => add(box, { type: "text", isField: true, fieldKind: "text", label: "Text", text: "", font: 5 });
-    const checkField = (box) => add(box, { type: "text", isField: true, fieldKind: "check", label: "", checked: false, text: "", font: 5 });
+    const textField = (box) => add(box, { type: "text", isField: true, fieldKind: "text", label: "Text", text: "", font: SANS_FONT });
+    const checkField = (box) => add(box, { type: "text", isField: true, fieldKind: "check", label: "", checked: false, text: "", font: SANS_FONT });
     const lines = [], boxes = [];
     for (let y = 2; y < H - 2; y++) {
       let x = 0;
@@ -3065,7 +3092,8 @@ function itemEl(it, dispW, dispH) {
       el.innerHTML = `<div class="dfieldbox"><span class="dfcap">${escapeHTML(it.label || "")}</span><div class="dtext" style="font-size:${h * 0.5}px;font-family:${fam}">${escapeHTML(it.text || "")}</div></div>`;
     } else {
       const extra = it.isMark ? "justify-content:center;font-weight:700;" : "";
-      el.innerHTML = `<div class="dtext" style="${extra}font-size:${h * 0.7}px;font-family:${fam}">${escapeHTML(it.text)}</div>`;
+      const ls = DOC_FONTS[it.font || 0].ls;
+      el.innerHTML = `<div class="dtext" style="${extra}font-size:${h * 0.7}px;font-family:${fam}${ls ? `;letter-spacing:${ls}em` : ""}">${escapeHTML(it.text)}</div>`;
     }
   }
   if (it.clip) applyClipEl(el, it, dispW, dispH);
@@ -3962,7 +3990,7 @@ function renderProps() {
     add(pcell(pbtn(it.showName !== false ? "☑ Printed name" : "☐ Printed name", it.showName !== false, () => { it.showName = it.showName === false; propsSig = ""; render(); }, "The name in plain letters under the signature"),
       pbtn(it.frame !== false ? "☑ Frame" : "☐ Frame", it.frame !== false, () => { it.frame = it.frame === false; propsSig = ""; render(); }, "The box around the block")));
     add(pcell(
-      pbtn("+ Date beside it", false, () => { const m = signMoment(); const d = pushItem({ type: "text", isDate: true, ...m, nw: 0.3, ar: 0.11, text: fmtStamp(m.date, m.time, m.tz), font: 6, page: it.page }, Math.min(0.98, it.nx + it.nw + 0.17), it.ny + it.nw * it.ar * pageAspect(it.page) * 0.45); render(); }, "A date with the document's signing time, to the right of the block")));
+      pbtn("+ Date beside it", false, () => { const m = signMoment(); const d = placeDate({ ...m, noTime: !!TD.dateOnly, nw: 0.3, page: it.page }, Math.min(0.98, it.nx + it.nw + 0.17), it.ny + it.nw * it.ar * pageAspect(it.page) * 0.45); render(); }, "A date with the document's signing time, to the right of the block")));
     add(opacityCell(() => it.opacity ?? 1, (v) => { it.opacity = v; })); add(dupDel()); return;
   }
   if (it && it.isDate) {
@@ -3975,10 +4003,16 @@ function renderProps() {
     const zS = selBox(zones.map((z) => [z, z]), it.tz || "UTC", () => apply(), "Time zone");
     // every date on the document shows the same signing time (untick to set this one on its own)
     const apply = () => {
-      it.tz = zS.value || it.tz; it.text = fmtStamp(it.date, it.time, it.tz);
-      if (TD.syncDates !== false) { docSignMoment = { date: it.date, time: it.time, tz: it.tz }; for (const o of docItems) if (o.isDate && o !== it) { Object.assign(o, docSignMoment); o.text = fmtStamp(o.date, o.time, o.tz); } }
+      it.tz = zS.value || it.tz; it.text = stampText(it); fitDateBox(it, true);
+      if (TD.syncDates !== false) { docSignMoment = { date: it.date, time: it.time, tz: it.tz }; for (const o of docItems) if (o.isDate && o !== it) { Object.assign(o, docSignMoment); o.text = stampText(o); fitDateBox(o, true); } }
       render();
     };
+    // the time and time zone after the date, or the date alone (11/25/2026); new dates follow the last choice
+    const timeB = pbtn(it.noTime ? "☐ Show the time" : "☑ Show the time", !it.noTime, () => {
+      it.noTime = !it.noTime; TD.dateOnly = it.noTime;
+      if (TD.syncDates !== false) for (const o of docItems) if (o.isDate && !o.isField) o.noTime = it.noTime;
+      propsSig = ""; apply();
+    }, "Show the time and time zone after the date, or the date alone (like 11/25/2026)");
     const syncB = pbtn(TD.syncDates !== false ? "☑ Every date the same" : "☐ Every date the same", TD.syncDates !== false, () => { TD.syncDates = TD.syncDates === false; propsSig = ""; if (TD.syncDates) apply(); else render(); }, "All the dates on this document show the same date, time and time zone");
     const typed = (inp, parse, show, key) => { const v = parse(inp.value); inp.classList.toggle("bad", v == null && inp.value.trim() !== ""); if (v != null) { it[key] = v; apply(); } return v; };
     dI.oninput = () => { if (parseLooseDate(dI.value)) typed(dI, parseLooseDate, showDate, "date"); else dI.classList.remove("bad"); };
@@ -3987,8 +4021,8 @@ function renderProps() {
     tI.onchange = () => { typed(tI, parseLooseTime, showTime, "time"); tI.value = showTime(it.time); };
     cal.onchange = () => { if (cal.value) { it.date = cal.value; dI.value = showDate(it.date); apply(); } };
     dI.onkeydown = tI.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") e.target.blur(); };
-    add(pcell(dI, calB, cal, tI, zS)); add(pcell(syncB));
-    add(pcell(selBox(DOC_FONTS.map((f, i) => [String(i), f.name]), String(it.font || 0), (v) => { it.font = +v; render(); }, "Font")));
+    add(it.noTime ? pcell(dI, calB, cal) : pcell(dI, calB, cal, tI, zS)); add(pcell(timeB, syncB));
+    add(pcell(selBox(DOC_FONTS.map((f, i) => [String(i), f.name]), String(it.font || 0), (v) => { it.font = +v; fitDateBox(it, true); render(); ensureFontsIn(DOC_FONTS[it.font].css).then(() => { fitDateBox(it, true); render(); }); }, "Font")));
     add(pcell(colorBtn(itemColor(it), false, (c) => { it.color = c; render(); }, "Colour")));
     add(opacityCell(() => it.opacity ?? 1, (v) => { it.opacity = v; })); add(dupDel()); return;
   }
@@ -4586,7 +4620,9 @@ async function drawDocItemToCtx(ctx, it, W, H, res) {
       // on screen the line (line-height 1) is centred in the box, its baseline where the browser puts it for this font
       // (letters the font lacks, like "|", come from a fallback font and can make the line taller: measured with the real text)
       const scr = it.nw * pageDispW(it.page || 0) * it.ar * 0.7, lb = domLineBox({ style: "normal", weight: 400, css: fam }, 1, scr, it.text);
+      try { ctx.letterSpacing = (DOC_FONTS[it.font || 0].ls || 0) * h * 0.7 + "px"; } catch (_) {}   // as on screen (letter-spacing in em)
       ctx.textBaseline = "alphabetic"; ctx.fillText(it.text, x, y + (h - lb.height * h * 0.7) / 2 + lb.base * h * 0.7);
+      try { ctx.letterSpacing = "0px"; } catch (_) {}
     }
   }
   ctx.restore();

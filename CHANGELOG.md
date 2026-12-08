@@ -17,6 +17,16 @@ The same list is on the site at https://jcodomo.github.io/calligrapher2/changelo
   - Test: tools/stress-selmove.browser.js (sample letter). The closing, signature and name were saved 61 pt lower exactly as they were (0 of 101,037 points differ), the spot they left was clear, and the rest of the page was unchanged (0 points differ). It also checks a page saved as a picture because of a redaction.
 - **Paste pictures onto the page.** With a document open, Ctrl+V puts a copied picture or screenshot on the page under the pointer (or in the middle of the page in view), at about its size on screen. Drag it into place and resize it from a corner. While you are typing in a box or field, pasting still pastes text there. Outside the editor, a pasted picture still opens in the signature viewer as before.
 
+### Forms & signing
+- **Date stamp typography** (from the date stamp typography kit). Official date and Date now write the date in **Date Stamp Serif**: C059, a free Century Schoolbook design, with even-width lining figures and the letters spaced 0.07 em. The Official date uses the kit's #111 ink. The saved PDF has the same spacing as the screen.
+  - **Show the time** (in the date's side bar) turns the time and time zone off, so the date reads like 11/25/2026. With "Every date the same" on, every date on the document changes, and new dates follow your last choice.
+  - **A date's box now fits its text**, with the date and time or with the date alone, so it is easy to place and line up.
+  - **Date Stamp Serif is in the font list** for text boxes too (with a real bold), and Century Schoolbook text in a PDF is now matched to it when you edit it. Stamp Modern is still in the date font list, and older documents keep it.
+  - Test: tools/stress-datestamp.browser.js (sample letter); tools/stress-official.browser.js now checks the new font.
+
+### Fixes
+- **Tick marks, form fields and plain dates are back in their own fonts.** Since 2 December, ticks and fillable text fields were drawn in a Quickhand handwriting font, and dates and date fields in Quickhand print, because the date and signature fonts were added in the middle of the font list. Ticks and text fields are in Sans again and date fields in Mono. New fonts now go at the end of the list, so objects keep their fonts.
+
 ## 2026-12-04
 
 ### Editor
