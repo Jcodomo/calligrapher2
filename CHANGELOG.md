@@ -5,6 +5,16 @@ OCR & fonts, Handwriting & signatures, Forms & signing, Site & layout, and Fixes
 The same list is on the site at https://jcodomo.github.io/calligrapher2/changelog.html
 (rebuilt with `node tools/changelog-page.mjs`).
 
+## 2026-12-09
+
+### Fixes
+- **Ghost lets go of memory when you close a document.** Every page is shown as a full-size picture, and every PDF you open keeps a reader with its own copy of the file. None of these were let go until the browser tab was closed, so each document you opened added to the memory in use. Opening and closing a 40-page sample seven times left about 1,550 MB in use; now it is about 660 MB, close to the 450 MB of a freshly loaded page (the page's own script memory goes back to 3 MB instead of 58 MB).
+  - **Undo keeps what it needs.** A page picture or file that Undo or Redo can still bring back is kept. Once a step can no longer be undone (after 80 steps, or when a new change ends Redo), what only that step used is let go.
+  - **Each page's drawing surface is emptied as soon as its picture is made**, and an opened file's bytes are no longer copied an extra time.
+  - **Word, Excel and PowerPoint downloads, and starting over in the PDF tools**, now shut down the PDF reader they opened. The signature picture reader lets go of the last PDF it read.
+  - Memory while a document is open is unchanged: the pictures of the pages are needed to show them.
+  - Test: tools/stress-memory.browser.js (a sample 3-page PDF). Undo and Redo across a turned page keep their pictures, a picture nothing can bring back is let go, closing lets every picture go, and the document opens again. Word twice and then Excel work one after another.
+
 ## 2026-12-08
 
 ### Editor

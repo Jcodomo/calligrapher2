@@ -58,6 +58,10 @@ async function ensureTesseract() {
   return window.Tesseract;
 }
 
+// A pdf.js document is destroyed when let go: it keeps its worker's copy of the file and what it parsed, which a
+// cleared map alone left in memory until the tab closed (each Word / Excel / PowerPoint download added one).
+function dropJsDoc(id) { const d = jsDocs.get(id); jsDocs.delete(id); try { if (d) Promise.resolve(d.destroy()).catch(() => {}); } catch (_) {} }
+function dropJsDocs() { for (const id of [...jsDocs.keys()]) dropJsDoc(id); }
 async function jsDoc(src) {
   if (jsDocs.has(src.id)) return jsDocs.get(src.id);
   const d = await (await pdfjsReady()).getDocument({ data: src.bytes.slice() }).promise; // slice keeps bytes intact for export
@@ -109,7 +113,7 @@ async function rememberSource(src) {
 }
 async function openRecent(id) {
   const rec = await getRecent(id); if (!rec) return;
-  sources = []; pages = []; selected.clear(); jsDocs.clear(); thumbCache.clear(); srcSeq = 1;
+  sources = []; pages = []; selected.clear(); dropJsDocs(); thumbCache.clear(); srcSeq = 1;
   try {
     await addSourceBytes(rec.name, new Uint8Array(rec.bytes));
     buildGrid(); renderGrid(); note("Opened " + rec.name + ".");
@@ -2171,7 +2175,7 @@ export function initPdfEditor() {
     sources.push(src);
     try { const d = await jsDoc(src); const list = []; for (let i = 0; i < d.numPages; i++) list.push({ srcId: src.id, srcIndex: i, rot: 0, red: [] });
       return (kind === "xlsx" ? await pdfToXlsx(list, {}, onProg || (() => {})) : await pdfToPptx(list, {}, onProg || (() => {}))).blob; }
-    finally { sources = sources.filter((q) => q !== src); jsDocs.delete(src.id); }
+    finally { sources = sources.filter((q) => q !== src); dropJsDoc(src.id); }
   };
   // the editor's Download → Word: a temporary source, converted, then removed (the PDF tools' pages are untouched)
   window.__cal2DocxFromBytes = async (bytes, name, onProg) => {
@@ -2179,7 +2183,7 @@ export function initPdfEditor() {
     sources.push(src);
     try { const d = await jsDoc(src); const list = []; for (let i = 0; i < d.numPages; i++) list.push({ srcId: src.id, srcIndex: i, rot: 0, red: [] });
       return await pdfToDocx(list, { mode: "text", scans: "ocr" }, onProg || (() => {})); }
-    finally { sources = sources.filter((q) => q !== src); jsDocs.delete(src.id); }
+    finally { sources = sources.filter((q) => q !== src); dropJsDoc(src.id); }
   };
   // the editor's Organize view uses the same duplicate check and page-number reader
   window.__cal2PageTools = { duplicates: (list, maxDist, onProg) => findDupPairs(list, maxDist, onProg), pageNumber: (ad, ocr) => pageNumberOf(ad, ocr), numbersLookReal,
@@ -2213,4 +2217,4 @@ export function initPdfEditor() {
     if (t) openTool(t);
   };
 }
-function resetAll() { enhImages = []; dupMarks = new Map(); bar.undo = []; bar.msg = ""; bar.scanned = false; bar.scan++; bar.scanning = ""; sources = []; pages = []; selected.clear(); jsDocs.clear(); thumbCache.clear(); srcSeq = 1; etSrc = null; etEdits.clear(); }
+function resetAll() { enhImages = []; dupMarks = new Map(); bar.undo = []; bar.msg = ""; bar.scanned = false; bar.scan++; bar.scanning = ""; sources = []; pages = []; selected.clear(); dropJsDocs(); thumbCache.clear(); srcSeq = 1; etSrc = null; etEdits.clear(); }

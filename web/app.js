@@ -1,7 +1,7 @@
 // Calligrapher 2.0 front-end. Rust/WASM engine + document signing + scan finish.
 // WASM C ABI: alloc / dealloc / generate / result_ptr + linear `memory`.
 
-import { initPdfEditor } from "./pdfedit.js?v=55";
+import { initPdfEditor } from "./pdfedit.js?v=56";
 import { saveRecent, saveRecentWork, listRecents, getRecent, delRecent, makeRecentCard, listMemory, saveMemory, forgetMemory } from "./recents.js?v=3";
 import { primeFromStrokes, supportedChar } from "./neural.js?v=2";
 import { FONT_LIB, FONT_CATS, fontEntry, ensureFont, ensureFontsIn, matchPdfFont, addUserFont, removeUserFont } from "./fonts.js?v=6";
@@ -686,7 +686,29 @@ function isTextEditable(it) { return it.type === "text" && !it.tbox && !it.isMar
 const BLANK_PAGE = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#fff"/></svg>');
 const nextKey = () => "p" + pageKeySeq++;
 const loadImgEl = (url) => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
-async function canvasUrl(c) { const b = await new Promise((r) => c.toBlob(r, "image/png")); return b ? URL.createObjectURL(b) : c.toDataURL("image/png"); }
+// The canvas is emptied once its picture is made: a page canvas is several MB, and the small script heap here seldom
+// needs a garbage collection, so a used canvas could otherwise wait a long time to be let go (40 pages: up to ~300 MB).
+async function canvasUrl(c) { const b = await new Promise((r) => c.toBlob(r, "image/png")); const u = b ? URL.createObjectURL(b) : c.toDataURL("image/png"); c.width = c.height = 0; return u; }
+// ---- memory: what a closed document, or an edit gone from the undo history, leaves behind is let go ----------------
+// Each page picture is a PNG blob (megabytes on a scanned page) and each opened PDF keeps a pdf.js document, with its
+// worker's copy of the file. Nothing let them go before: opening and closing a 40-page document kept about 200 MB until
+// the tab was closed. A page picture or a file still reachable from the open document or the undo / redo history stays.
+const ownedPageUrls = new Set(), openSources = new Set();
+function sweepDocMemory() {
+  const urls = new Set(), srcs = new Set(docSources);
+  for (const p of docPages) if (p && p.url) urls.add(p.url);
+  for (const sn of [lastSnap, ...undoStack, ...redoStack]) { if (!sn) continue; for (const p of sn.pages) if (p && p.url) urls.add(p.url); for (const x of sn.sources) srcs.add(x); }
+  for (const u of ownedPageUrls) if (!urls.has(u)) { URL.revokeObjectURL(u); ownedPageUrls.delete(u); }
+  let gone = false;
+  for (const x of openSources) {
+    if (srcs.has(x)) continue;
+    openSources.delete(x); gone = true;
+    try { if (x.pdf) Promise.resolve(x.pdf.destroy()).catch(() => {}); } catch (_) {}
+    if (x.url && x.url.startsWith("blob:")) URL.revokeObjectURL(x.url);
+  }
+  // the small page pictures of the files let go (kept by file, page and turn)
+  if (gone) { const uids = new Set([...srcs].map((x) => x.uid).filter(Boolean)); for (const k of [...thumbUrls.keys()]) if (!uids.has(+k.split(":")[0])) thumbUrls.delete(k); }
+}
 async function renderPageObj(p) {
   const src = docSources[p.src];
   if (src.kind === "image") {
@@ -695,8 +717,8 @@ async function renderPageObj(p) {
     const sw = im.naturalWidth, sh = im.naturalHeight, swap = p.rot % 180 !== 0;
     const c = document.createElement("canvas"); c.width = swap ? sh : sw; c.height = swap ? sw : sh;
     const x = c.getContext("2d"); x.translate(c.width / 2, c.height / 2); x.rotate(p.rot * Math.PI / 180); x.drawImage(im, -sw / 2, -sh / 2);
-    const url = await canvasUrl(c);
-    return { img: await loadImgEl(url), w: c.width, h: c.height, url, fields: [] };
+    const cw = c.width, ch = c.height, url = await canvasUrl(c);   // canvasUrl empties the canvas
+    return { img: await loadImgEl(url), w: cw, h: ch, url, fields: [] };
   }
   const page = await src.pdf.getPage(p.idx + 1);
   const vp = page.getViewport({ scale: 2, rotation: ((page.rotate || 0) + p.rot) % 360 });
@@ -722,11 +744,16 @@ async function renderPageObj(p) {
 }
 async function ensurePageImage(pi) {
   const p = docPages[pi]; if (!p || p.img) return p;
-  if (!p._loading) p._loading = renderPageObj(p).then((r) => {
+  if (!p._loading) { const tok = loadToken, src0 = docSources[p.src]; p._loading = renderPageObj(p).then((r) => {
+    // a picture made for this page is its own (an unturned photo page shows its file's picture); one that arrives after
+    // its document was closed is let go at once
+    const own = r.url && r.url.startsWith("blob:") && !(src0 && r.url === src0.url);
+    if (tok !== loadToken) { if (own) URL.revokeObjectURL(r.url); p._loading = null; return p; }
+    if (own) ownedPageUrls.add(r.url);
     Object.assign(p, r); p._loading = null;
     if (r.fields && r.fields.length && formNoticeTok !== loadToken) { formNoticeTok = loadToken; setTimeout(() => toast("This PDF has fillable fields — click a box to type, Tab moves to the next one."), 400); }
     return p;
-  });
+  }); }
   await p._loading;
   updatePageImage(pi);
   return p;
@@ -767,7 +794,7 @@ async function addSource(u8, name, kind, at) {
   if (kind === "pdf") {
     src.pdf = await (await pdfjsReady()).getDocument({ data: u8.slice(), fontExtraProperties: true }).promise;
   } else { src.url = URL.createObjectURL(new Blob([u8])); src.img = await loadImgEl(src.url); }
-  const si = docSources.push(src) - 1, pages = [];
+  const si = docSources.push(src) - 1, pages = []; openSources.add(src);
   if (kind === "pdf") {
     // every page's size, asked for all at once (one at a time was a round trip to the PDF worker each)
     const vps = await Promise.all(Array.from({ length: src.pdf.numPages }, (_, i) => src.pdf.getPage(i + 1).then((pg) => pg.getViewport({ scale: 2 }))));
@@ -3541,8 +3568,10 @@ function snapshotNow() {
   clearTimeout(snapTimer);
   if (!doc || restoring) return;
   const s = snapSig(); if (s === lastSnapSig) return;
-  if (lastSnap) { undoStack.push(lastSnap); if (undoStack.length > 80) undoStack.shift(); redoStack = []; }
+  let dropped = false;
+  if (lastSnap) { undoStack.push(lastSnap); dropped = undoStack.length > 80 || redoStack.length > 0; if (undoStack.length > 80) undoStack.shift(); redoStack = []; }
   lastSnap = takeSnap(); lastSnapSig = s; updateUndoButtons();
+  if (dropped) sweepDocMemory();   // pictures and files only the dropped steps used
   scheduleWorkSave();
 }
 // Text boxes grow to fit their text once their font has drawn (a wide script font is wider than its stand-in). That is
@@ -3558,7 +3587,7 @@ function absorbAutoFit() {
   if (sigNoFit(docItems, docDraws, fieldValues, docPages, docSources) !== sigNoFit(lastSnap.items, lastSnap.draws, lastSnap.fields, lastSnap.pages, lastSnap.sources)) return;
   lastSnap = takeSnap(); lastSnapSig = s;
 }
-function resetHistory() { undoStack = []; redoStack = []; lastSnap = doc ? takeSnap() : null; lastSnapSig = doc ? snapSig() : ""; updateUndoButtons(); }
+function resetHistory() { undoStack = []; redoStack = []; lastSnap = doc ? takeSnap() : null; lastSnapSig = doc ? snapSig() : ""; updateUndoButtons(); sweepDocMemory(); }
 function restoreSnap(s) {
   restoring = true;
   docItems = s.items.map((it) => ({ ...it })); docDraws = JSON.parse(JSON.stringify(s.draws)); fieldValues = { ...s.fields };
@@ -4095,7 +4124,7 @@ function animateSVG(svg) {
 async function openDocFile(f) {
   const u8 = new Uint8Array(await f.arrayBuffer());
   const kind = isPdfFile(f) ? "pdf" : "image";
-  await openDocBytes(u8.slice(), f.name, kind);
+  await openDocBytes(u8, f.name, kind);   // opening copies what it keeps
   rememberCurrentDoc(f.name, kind === "pdf" ? "application/pdf" : (f.type || "image/png"), u8).catch(() => {});
   recognizeDoc(loadToken).catch(() => {});
 }
@@ -5966,7 +5995,7 @@ async function wmApply() {
       const r = await removePdfWatermarks(sources[si].bytes, ids);
       total += r.removed;
       const pdf = await (await pdfjsReady()).getDocument({ data: r.bytes.slice(), fontExtraProperties: true }).promise;
-      sources[si] = { ...sources[si], bytes: r.bytes, pdf };
+      sources[si] = { ...sources[si], bytes: r.bytes, pdf }; openSources.add(sources[si]);   // let go with the document
     }
   } catch (e) { $("wm_err").textContent = "Could not remove it: " + (e.message || e); return; }
   docSources = sources;
@@ -6436,6 +6465,7 @@ async function openSigStudio(file) {
   $("sx_warn").textContent = "";
   if (!dlg.open) dlg.showModal();
   if (file) {
+    if (sx.pdf) try { Promise.resolve(sx.pdf.destroy()).catch(() => {}); } catch (_) {}   // the last file read here
     sx.src = null; sx.pdf = null; sx.crop = null; sx.result = null; sx.zoom = 1; sx.pan = { x: 0, y: 0 }; sx.upCache = null; sx.vseed = 0; sx.strokes = []; sx.brush = "off"; sxBrushUi();
     $("sx_out").innerHTML = '<span class="sx-wait">Reading…</span>';
     if ($("sx_words") && !$("sx_words").value) $("sx_words").value = signerName();
