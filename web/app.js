@@ -1325,7 +1325,7 @@ async function pwGo() {
       const g = groups[k], out = await L.PDFDocument.create();
       (await out.copyPages(pdf, g)).forEach((pg) => out.addPage(pg));
       const span = g.length === 1 ? `page${g[0] + 1}` : extract ? `${g.length}pages` : `pages${g[0] + 1}-${g[g.length - 1] + 1}`;
-      files.push([extract ? `${base}-extract.pdf` : `${base}-part${k + 1}-${span}.pdf`, await applyPdfMeta(out).save(saveOpts())]);
+      files.push([extract ? `${base}-extract.pdf` : `${base}-part${k + 1}-${span}.pdf`, await savePdf(out)]);
     }
     if (files.length === 1) download(files[0][0], new Blob([files[0][1]], { type: "application/pdf" }));
     else {
@@ -4736,8 +4736,16 @@ async function composeCanvas() {
 
 // While the download panel builds its preview, the finished file is kept here instead of being saved, and messages stay quiet.
 let dlCapture = null;
+let dlCleaning = null;   // a Word / Excel / PowerPoint / .zip download being cleaned (Clear metadata) before it is saved
 function download(name, blob) {
   if (dlCapture) { dlCapture.blob = blob; dlCapture.name = name; return; }
+  if (clearMetaOn() && blob && blob.size && /.(docx|xlsx|pptx|zip)$/i.test(name)) {
+    dlCleaning = clearZipMeta(blob).catch((e) => { console.warn("Clear metadata:", e); return blob; }).then((b) => { dlCleaning = null; saveFile(name, b); });
+    return;
+  }
+  saveFile(name, blob);
+}
+function saveFile(name, blob) {
   if (Array.isArray(window.__cal2Capture)) { window.__cal2Capture.push({ name, blob }); return; }   // automated tests collect downloads here
   if (!blob || !blob.size) { toast("Nothing to save yet — wait for the page or writing to finish drawing, then try again."); return; }   // an empty canvas gives no picture
   const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }
@@ -4795,20 +4803,103 @@ function drawBilevel(pdf, L, page, r) {
   const name = page.node.newXObject("ScanBW", ref);
   page.pushOperators(L.pushGraphicsState(), L.concatTransformationMatrix(pw, 0, 0, ph, 0, 0), L.drawObject(name), L.popGraphicsState());
 }
-// "PDF details" from the download panel: title, author, subject, keywords; optionally clear the rest.
+// "PDF details" from the download panel: title, author, subject, keywords (what you type is added, Clear metadata or not).
 function applyPdfMeta(pdf) {
   const m = dlOpts.meta || {};
   try {
-    if (m.strip) {   // creator / producer / dates say which software made the file and when
-      pdf.setCreator(""); pdf.setProducer("");
-      const epoch = new Date(0); pdf.setCreationDate(epoch); pdf.setModificationDate(epoch);
-    }
-    if (m.title) pdf.setTitle(m.title, { showInWindowTitleBar: true }); else if (m.strip) pdf.setTitle("");
-    if (m.author) pdf.setAuthor(m.author); else if (m.strip) pdf.setAuthor("");
-    if (m.subject) pdf.setSubject(m.subject); else if (m.strip) pdf.setSubject("");
-    if (m.keywords) pdf.setKeywords(String(m.keywords).split(",").map((s) => s.trim()).filter(Boolean)); else if (m.strip) pdf.setKeywords([]);
+    if (m.title) pdf.setTitle(m.title, { showInWindowTitleBar: true });
+    if (m.author) pdf.setAuthor(m.author);
+    if (m.subject) pdf.setSubject(m.subject);
+    if (m.keywords) pdf.setKeywords(String(m.keywords).split(",").map((s) => s.trim()).filter(Boolean));
   } catch (_) {}
   return pdf;
+}
+// "Clear metadata" (the download panel's button; remembered): what a file says about itself besides its pages goes.
+const clearMetaOn = () => !!(dlOpts.meta && dlOpts.meta.strip);
+// A JPEG without its EXIF / XMP (APP1: camera, GPS, dates), IPTC (APP13), other makers' notes and comments; kept: JFIF
+// (APP0), the colour profile (APP2) and Adobe's colour flag (APP14), which change how the colours read. null = nothing to cut.
+function stripJpegMeta(b) {
+  if (!b || b.length < 4 || b[0] !== 0xff || b[1] !== 0xd8) return null;
+  const keep = [b.subarray(0, 2)]; let i = 2, cut = false;
+  while (i + 4 <= b.length) {
+    if (b[i] !== 0xff) return null;
+    const mk = b[i + 1];
+    if (mk === 0xff) { i++; continue; }   // fill byte
+    if (mk === 0xda || mk === 0xd9) { keep.push(b.subarray(i)); break; }   // start of the picture data: the rest as it is
+    if (mk === 0x01 || (mk >= 0xd0 && mk <= 0xd7)) { keep.push(b.subarray(i, i + 2)); i += 2; continue; }
+    const len = (b[i + 2] << 8) | b[i + 3]; if (len < 2 || i + 2 + len > b.length) return null;
+    const app = mk >= 0xe0 && mk <= 0xef, drop = mk === 0xfe || (app && mk !== 0xe0 && mk !== 0xe2 && mk !== 0xee);
+    if (drop) cut = true; else keep.push(b.subarray(i, i + 2 + len));
+    i += 2 + len;
+  }
+  if (!cut) return null;
+  const out = new Uint8Array(keep.reduce((n, a) => n + a.length, 0)); let o = 0;
+  for (const a of keep) { out.set(a, o); o += a.length; }
+  return out;
+}
+// Everything but the pages: the document-information entries (program, author, title, dates), XMP, the file ID, private
+// program data (PieceInfo), page thumbnails (they can show a page before it was edited), page and comment dates, comment
+// author names, photo details inside pictures, and anything no longer used by the pages (removed pages' leftovers).
+// Kept: the signing record when the document was signed here (it checks the signing code printed on the page).
+// Runs after flush(), so pictures and fonts embedded for this save are in the file to be cleaned.
+function clearPdfMeta(pdf) {
+  const L = window.PDFLib, ctx = pdf.context, N = (k) => L.PDFName.of(k), str = (o) => (o ? String(o) : "");
+  try { const info = pdf.getInfoDict(); for (const k of info.keys()) if (str(k) !== "/GhostCalligrapherSigning") info.delete(k); } catch (_) {}
+  if (!ctx.trailerInfo.Encrypt) ctx.trailerInfo.ID = undefined;
+  for (const [ref, obj] of ctx.enumerateIndirectObjects()) {
+    const d = obj instanceof L.PDFDict ? obj : obj && obj.dict instanceof L.PDFDict ? obj.dict : null; if (!d) continue;
+    ["Metadata", "PieceInfo", "LastModified"].forEach((k) => d.delete(N(k)));
+    const type = str(d.get(N("Type"))), sub = str(d.get(N("Subtype")));
+    if (type === "/Page") d.delete(N("Thumb"));
+    if (type === "/Annot" || (sub && d.has(N("Rect")) && type !== "/XObject")) {   // a comment or form field on a page
+      d.delete(N("M")); d.delete(N("CreationDate"));
+      if (sub !== "/Widget") d.delete(N("T"));   // a comment's author (a form field's /T is its name, which stays)
+    }
+    if (obj instanceof L.PDFRawStream && sub === "/Image" && str(d.get(N("Filter"))) === "/DCTDecode") {
+      const b = stripJpegMeta(obj.contents); if (b) ctx.assign(ref, L.PDFRawStream.of(d, b));
+    }
+  }
+  const seen = new Set(), stack = [ctx.trailerInfo.Root, ctx.trailerInfo.Info, ctx.trailerInfo.Encrypt].filter(Boolean);
+  while (stack.length) {   // keep only what the document still reaches
+    const o = stack.pop();
+    if (o instanceof L.PDFRef) { if (!seen.has(o.tag)) { seen.add(o.tag); const v = ctx.lookup(o); if (v) stack.push(v); } }
+    else if (o instanceof L.PDFDict) { for (const v of o.values()) stack.push(v); }
+    else if (o instanceof L.PDFArray) { for (let i = 0; i < o.size(); i++) stack.push(o.get(i)); }
+    else if (o && o.dict instanceof L.PDFDict) stack.push(o.dict);
+  }
+  if (seen.size) for (const [ref] of ctx.enumerateIndirectObjects()) if (!seen.has(ref.tag)) ctx.delete(ref);
+  return pdf;
+}
+// Every downloaded PDF is saved here: Clear metadata first, when it is on, then the PDF details you typed.
+async function savePdf(pdf, opts = saveOpts()) {
+  if (clearMetaOn()) {
+    try {
+      // form fields pdf-lib would redraw while saving are redrawn now, so nothing new is added after the clean-up
+      const form = pdf.formCache && pdf.formCache.getValue && pdf.formCache.getValue(); if (form) form.updateFieldAppearances();
+      await pdf.flush(); clearPdfMeta(pdf);
+    } catch (e) { console.warn("Clear metadata:", e); }
+  }
+  return applyPdfMeta(pdf).save(opts);
+}
+// Word, Excel, PowerPoint and .zip downloads: the program, author and dates in docProps, the date on every file inside,
+// and photo details in pictures inside. The files themselves are unchanged.
+async function clearZipMeta(blob) {
+  const Z = await ensureZip(), zin = await Z.loadAsync(blob), zout = new Z(), when = new Date(Date.UTC(1980, 0, 2));
+  const XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
+  const EMPTY = {
+    "docProps/core.xml": XML + '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:dcmitype="http://purl.org/dc/dcmitype/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"></cp:coreProperties>',
+    "docProps/app.xml": XML + '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"></Properties>',
+    "docProps/custom.xml": XML + '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"></Properties>',
+  };
+  for (const name of Object.keys(zin.files)) {
+    const f = zin.files[name];
+    if (f.dir) { zout.folder(name); continue; }
+    let data = EMPTY[name] != null ? EMPTY[name] : await f.async("uint8array");
+    if (/\.jpe?g$/i.test(name)) data = stripJpegMeta(data) || data;
+    zout.file(name, data, { date: when, comment: "" });
+  }
+  zout.files && Object.values(zout.files).forEach((f) => { if (f.dir) f.date = when; });
+  return zout.generateAsync({ type: "blob", compression: "DEFLATE", compressionOptions: { level: 6 }, mimeType: blob.type || "application/zip" });
 }
 const saveOpts = () => ({ useObjectStreams: true });   // object streams: a more compact file structure
 
@@ -4839,13 +4930,13 @@ async function savePagesAsPictures(err, kind) {
     }
   }
   const fname = outName(baseName() + (kind === "fill" ? "-editable" : "-edited"), "pdf");
-  download(fname, new Blob([await applyPdfMeta(out).save(saveOpts())], { type: "application/pdf" }));
+  download(fname, new Blob([await savePdf(out)], { type: "application/pdf" }));
   toast(`Saved ${fname} with its pages as pictures (the words can still be selected): parts of this PDF could not be written as they are (${String((err && err.message) || err).slice(0, 90)}).`);
 }
 async function exportPDF() {
   try {
     const L = await pdfLibReady();   // pdf-lib builds every PDF (jsPDF is gone: one library, raw bytes, no base64)
-    const pdfBlob = async (pdf) => new Blob([await applyPdfMeta(pdf).save(saveOpts())], { type: "application/pdf" });
+    const pdfBlob = async (pdf) => new Blob([await savePdf(pdf)], { type: "application/pdf" });
     if (workMode === "doc" && doc) {
       snapshotNow();
       const idx = await exportPageList(); if (!idx.length) return;
@@ -4905,7 +4996,7 @@ async function exportPDF() {
       if (!Q.keepPages && !sp.on && !(sp.blur > 0) && !(sp.sharp > 0)) {
         const pics = await pdfBlob(pdf), kept = await buildOutputPdf({ flat: true });
         try { kept.pdf.getForm().updateFieldAppearances(); kept.pdf.getForm().flatten(); } catch (_) {}
-        const keptBytes = await applyPdfMeta(await finishPdf(kept.pdf, L, idx)).save(saveOpts());
+        const keptBytes = await savePdf(await finishPdf(kept.pdf, L, idx));
         if (keptBytes.length <= pics.size) { download(fname, new Blob([keptBytes], { type: "application/pdf" })); toast(`Saved ${fname} — already smallest as it is (${Math.round(keptBytes.length / 1024)} KB, text kept).`); return; }
         download(fname, pics); toast(`Saved ${fname} (${Math.round(pics.size / 1024)} KB, pages as pictures).`); return;
       }
@@ -5262,7 +5353,7 @@ async function exportFillablePDF() {
     const { pdf, nf, nn } = await buildOutputPdf();
     writeSigningInfo(await pdfLibReady(), pdf);
     await finishPdf(pdf, await pdfLibReady(), idx, { keepPaper: true });   // re-fitting pages onto new paper would drop the fields
-    const bytes = await applyPdfMeta(pdf).save({ useObjectStreams: true }), fname = outName(baseName() + "-editable", "pdf");
+    const bytes = await savePdf(pdf, { useObjectStreams: true }), fname = outName(baseName() + "-editable", "pdf");
     download(fname, new Blob([bytes], { type: "application/pdf" }));
     const bits = [nf ? `${nf} fillable field${nf > 1 ? "s" : ""}` : "", nn ? `${nn} comment${nn > 1 ? "s" : ""}` : ""].filter(Boolean).join(", ");
     toast("Saved " + fname + (bits ? " — " + bits : "") + ".");
@@ -7244,7 +7335,16 @@ function typingInField(e) { const t = e.target; return t && (t.isContentEditable
     $("dl_meta_row").style.display = f === "pdf" || f === "fill" ? "" : "none";
     const m = dlOpts.meta || (dlOpts.meta = {});
     META.forEach((k) => { $("dl_meta_" + k).value = m[k] || ""; });
-    $("dl_meta_strip").checked = !!m.strip;
+    // Clear metadata: one button for every format whose file carries details about itself (pictures and text have none)
+    const clean = !!m.strip, cleanable = f !== "png" && f !== "jpg" && f !== "txt";
+    $("dl_clean_row").style.display = cleanable ? "" : "none";
+    $("dl_clean").setAttribute("aria-pressed", String(clean));
+    $("dl_clean_lbl").textContent = clean ? "Clear metadata: on" : "Clear metadata";
+    const typed = META.some((k) => String(m[k] || "").trim()), signed = docItems.some((it) => it.type === "sigblock" && it.hash);
+    $("dl_clean_note").textContent = !clean || !cleanable ? "" : f === "zip" ? "The files inside get no dates." :
+      f === "docx" || f === "xlsx" || f === "pptx" ? "Leaves out the program, author, dates and photo details." :
+      "Leaves out the program, dates, author, XMP, comment authors, page thumbnails and photo details (EXIF, GPS)." +
+      (typed ? " What you type under PDF details is still added." : "") + (signed ? " The signing record stays, so the signing code can be checked." : "");
     // More options: which rows apply to this format
     const mo = dlMore(), docLike = f !== "png" && f !== "jpg", isPdf = f === "pdf" || f === "fill", inDoc = workMode === "doc" && !!doc;
     $("dl_pages").value = mo.pages; $("dl_range").value = mo.range; $("dl_skipblank").checked = !!mo.skipBlank; $("dl_paper").value = mo.paper;
@@ -7270,8 +7370,8 @@ function typingInField(e) { const t = e.target; return t && (t.isContentEditable
     }[f];
   };
   ["dl_format", "dl_look", "dl_quality", "dl_engine"].forEach((id) => { $(id).onchange = () => { dlOpts[id.slice(3)] = $(id).value; lsSet(DL_KEY, dlOpts); dlSync(); if (id === "dl_engine" && dlOpts.engine === "realistic") warmRealistic(); }; });
-  META.forEach((k) => { $("dl_meta_" + k).oninput = () => { (dlOpts.meta || (dlOpts.meta = {}))[k] = $("dl_meta_" + k).value; lsSet(DL_KEY, dlOpts); }; });
-  $("dl_meta_strip").onchange = () => { (dlOpts.meta || (dlOpts.meta = {})).strip = $("dl_meta_strip").checked; lsSet(DL_KEY, dlOpts); };
+  META.forEach((k) => { $("dl_meta_" + k).oninput = () => { (dlOpts.meta || (dlOpts.meta = {}))[k] = $("dl_meta_" + k).value; lsSet(DL_KEY, dlOpts); }; $("dl_meta_" + k).onchange = () => dlSync(); });
+  $("dl_clean").onclick = () => { const m = dlOpts.meta || (dlOpts.meta = {}); m.strip = !m.strip; lsSet(DL_KEY, dlOpts); dlSync(); window.__cal2DlPreview && window.__cal2DlPreview(); };
   const setMore = (k, v, resync = true) => { (dlOpts.more || (dlOpts.more = {}))[k] = v; lsSet(DL_KEY, dlOpts); if (resync) dlSync(); };
   [["dl_pages", "pages"], ["dl_paper", "paper"], ["dl_turn", "turn"], ["dl_num", "num"], ["dl_wm", "wm"], ["dl_dpi", "dpi"]].forEach(([id, k]) => { $(id).onchange = () => setMore(k, $(id).value); });
   [["dl_range", "range"], ["dl_wmtext", "wmtext"], ["dl_name", "name"]].forEach(([id, k]) => { $(id).oninput = () => setMore(k, $(id).value, false); $(id).onchange = () => dlSync(); });
@@ -7324,7 +7424,7 @@ function typingInField(e) { const t = e.target; return t && (t.isContentEditable
     const kb = (n) => n > 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
     const isPdf = /\.pdf$/.test(cap.name), pages = cap.total || 1, inch = (pt) => (pt / 72).toFixed(2).replace(/\.?0+$/, "");
     const size = isPdf ? `${inch(pageW)} × ${inch(pageH)} in${rot ? " · turned " + rot + "°" : ""}` : `${pageW} × ${pageH} px`;
-    meta.textContent = `${isPdf || f === "zip" ? `Page 1 of ${pages} · ` : ""}${size} · this page about ${kb(cap.blob.size)}${pages > 1 && f !== "zip" ? " (file grows with each page)" : ""}`;
+    meta.textContent = `${isPdf || f === "zip" ? `Page 1 of ${pages} · ` : ""}${size} · this page about ${kb(cap.blob.size)}${pages > 1 && f !== "zip" ? " (file grows with each page)" : ""}${clearMetaOn() && f !== "png" && f !== "jpg" ? " · metadata cleared" : ""}`;
   };
   const schedulePreview = () => {
     clearTimeout(prevTimer);
@@ -7399,7 +7499,11 @@ function typingInField(e) { const t = e.target; return t && (t.isContentEditable
     try { await prevRun; } catch (_) {}   // a preview being built finishes first, so the real download is never caught by it
     dlBusy = false;
     dlBusy = true;
-    try { await runExport(f); } finally { dlBusy = false; }
+    try { await runExport(f); if (dlCleaning) await dlCleaning; } finally { dlBusy = false; }
+    if (clearMetaOn() && f !== "png" && f !== "jpg" && f !== "txt") {   // say so with the saved message
+      const t = $("toast"), msg = t ? t.textContent : "";
+      if (/^Saved /.test(msg) && !/metadata cleared/.test(msg)) toast(msg.replace(/\.$/, "") + " — metadata cleared.");
+    }
   };
   dlSync();
   document.querySelectorAll("#ed_tools [data-org]").forEach((b) => b.onclick = () => {

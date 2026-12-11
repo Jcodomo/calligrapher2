@@ -5,6 +5,16 @@ OCR & fonts, Handwriting & signatures, Forms & signing, Site & layout, and Fixes
 The same list is on the site at https://jcodomo.github.io/calligrapher2/changelog.html
 (rebuilt with `node tools/changelog-page.mjs`).
 
+## 2026-12-10
+
+### Downloads & exports
+- **Clear metadata button in the Download panel.** One click turns it on, and it is remembered: the button then reads "Clear metadata: on" with a check mark, and a line below says what is taken out. Every download after that leaves out what the file says about itself besides its pages. The preview line and the "Saved" message say "metadata cleared". It replaces the "Remove other hidden details" checkbox that was under PDF details.
+  - **PDF (and PDF — keep it editable):** the document information (title, author, subject, keywords, program, dates), the XMP metadata, the file ID, private program data (PieceInfo), page thumbnails (they can show a page as it was before it was edited), page dates, comments' author names and dates, and EXIF, GPS, IPTC and comments inside photos are taken out. Leftovers of removed pages that were still in the file go too. The pages, pictures, words and form fields stay as they are; a form field keeps its name.
+  - **What you type under PDF details is still added**, and the signing record stays when the document was signed here, so the signing code on the page can still be checked.
+  - **Word, Excel and PowerPoint:** the program, author and dates in the file's properties are emptied, photo details are taken out of pictures inside, and every file inside gets the zip "no date" (1980). **.zip downloads:** the files inside get no dates.
+  - PNG, JPG and text downloads made here carry no details, so the button is hidden for them.
+  - Test: tools/stress-metadata.browser.js (a sample PDF with every kind of hidden detail and a photo with EXIF). With the button off the details stay; with it on they are gone, and the photo, words and field name are kept. A typed title is still added, an Excel download is cleaned, the button is hidden for PNG, and the setting is remembered.
+
 ## 2026-12-09
 
 ### Fixes
