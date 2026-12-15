@@ -26,6 +26,7 @@ const etEdits = new Map(); // pageIndex -> { changes:[{idx,px,py,psize,pw,fontKe
 import { pdfjsReady, pdfLibReady, canvasBytes } from "./libs.js?v=2";
 import { protectedBytes } from "./pdfcrypt.js?v=2";
 import { putWordsBack } from "./pdftext.js?v=3";
+import { cleanPdfBytes, scanPdfBytes, describeFound, LockedPdfError } from "./metaclean.js?v=1";
 const pdfjs = () => window.pdfjsLib;   // sync access, only after a PDF has been opened (pdfjsReady loaded it)
 
 // ---- small utilities -------------------------------------------------------
@@ -341,8 +342,18 @@ async function rasterizeToPdf(entries, scale, quality) {
 }
 function dataURLtoU8(u) { const b = atob(u.split(",")[1]); const a = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) a[i] = b.charCodeAt(i); return a; }
 // When a tool runs on the editor's open document, results that change it go back there.
+// Clear metadata on every PDF saved from the tools (the Clear metadata tool's tick box; remembered). The signing record
+// stays, so a document signed here can still be checked.
+const CLEAN_KEY = "cal2_pe_cleanall", KEEP_INFO = ["GhostCalligrapherSigning"];
+const cleanAllOn = () => { try { return localStorage.getItem(CLEAN_KEY) === "1"; } catch (_) { return false; } };
+async function pdfOut(out, opts) {
+  const bytes = await out.save(opts);
+  if (!cleanAllOn()) return bytes;
+  try { return (await cleanPdfBytes(bytes, { keep: KEEP_INFO, objectStreams: !(opts && opts.useObjectStreams === false) })).bytes; }
+  catch (e) { console.warn("Clear metadata:", e); return bytes; }
+}
 async function save(out, name) {
-  const bytes = await out.save();
+  const bytes = await pdfOut(out);
   if (window.__cal2PdfSaveHook && await window.__cal2PdfSaveHook(bytes, name)) return;
   dl(name, new Blob([bytes], { type: "application/pdf" }));
 }
@@ -411,6 +422,7 @@ const TOOLS = [
   { id: "number", name: "Number Pages", icon: "№", color: "#00c2a8", kind: "panel" },
   { id: "redact", name: "Redact", icon: "▮", color: "#00c2a8", kind: "panel" },
   { id: "watermark", name: "Watermark", icon: "💧", color: "#00c2a8", kind: "panel" },
+  { id: "cleanmeta", name: "Clear metadata", icon: "🧹", color: "#3aa0ff", kind: "panel" },
   { id: "flatten", name: "Flatten", icon: "▤", color: "#e8554e", kind: "action", run: async () => { await withBusy("Flattening…", async () => { const r = await flattenKeepText(pages); await save(r.out, "flattened.pdf"); note("Saved flattened.pdf" + (r.how ? " - " + r.how : "") + "."); }); } },
 ];
 
@@ -475,6 +487,7 @@ function openTool(t) {
   else if (t.id === "pdfppt") officePanel("pptx");
   else if (t.id === "redact") openRedact();
   else if (t.id === "fillform") openFillForm();
+  else if (t.id === "cleanmeta") openCleanMeta();
 }
 
 function openServerNote(t) {
@@ -501,7 +514,7 @@ function openSplit() {
       parts = String($("pe_split_r").value).split(",").map((g) => parseRanges(g, pages.length)).filter((a) => a.length);
     }
     let n = 1;
-    for (const grp of parts) { const out = await buildPdf(grp.map((i) => pages[i])); zip.file(`part-${n++}.pdf`, await out.save()); }
+    for (const grp of parts) { const out = await buildPdf(grp.map((i) => pages[i])); zip.file(`part-${n++}.pdf`, await pdfOut(out)); }
     dl("split.zip", await zip.generateAsync({ type: "blob" }));
     note("Saved split.zip (" + parts.length + " files).");
   });
@@ -591,7 +604,7 @@ function openCompress() {
       const r = await recompressImages(out, lvl, (i, n) => note(`Compressing pictures… ${i} of ${n}`));
       extra = r.changed ? ` (text kept; ${r.changed} of ${r.images} picture${r.images > 1 ? "s" : ""} made smaller)` : " (text kept)";
     }
-    const bytes = await out.save({ useObjectStreams: true });
+    const bytes = await pdfOut(out, { useObjectStreams: true });
     if (bytes.length >= before && sources.length === 1) {
       note(`Nothing to gain at the ${lvl.label} level — this PDF is already ${Math.round(before / 1024)} KB.` + (lvl.scale ? "" : " Try Strong or Extreme."));
       return;
@@ -830,7 +843,7 @@ async function runOcr(o) {
   }
   prog.textContent = "";
   if (builders.length === 1) await save(builders[0].out, builders[0].name);
-  else { const zip = new (await ensureJsZip())(); for (const b of builders) zip.file(b.name, await b.out.save({ useObjectStreams: true })); dl("ocr.zip", await zip.generateAsync({ type: "blob" })); }
+  else { const zip = new (await ensureJsZip())(); for (const b of builders) zip.file(b.name, await pdfOut(b.out, { useObjectStreams: true })); dl("ocr.zip", await zip.generateAsync({ type: "blob" })); }
   const secs = Math.round((performance.now() - t0) / 100) / 10;
   const bits = [`${todo} page${todo === 1 ? "" : "s"} read`, pages.length - todo ? `${pages.length - todo} already had text` : "",
     turned ? `${turned} turned upright` : "", straightened ? `${straightened} straightened` : "", `${o.langs.map(langName).join(" + ")}, ${o.acc === "best" ? "Best" : "Fast"}`].filter(Boolean);
@@ -997,6 +1010,65 @@ function openUnlock() {
   }));
 }
 // Protect: a password to open the PDF (AES-256, made in the browser), and what readers may do with it.
+// Clear metadata: what the open PDFs say about themselves besides their pages is listed, then a copy is saved without it.
+// When the pages are one file's, all of them, in order and unturned, that file is cleaned as it is (its bookmarks and
+// form stay); otherwise the pages are put together first, as the other tools do (redaction boxes are burnt in).
+async function wholeFile() {
+  if (sources.length !== 1 || pages.some((e) => e.rot || (e.red && e.red.length))) return null;
+  const src = sources[0], n = (await jsDoc(src)).numPages;
+  return pages.length === n && pages.every((e, i) => e.srcId === src.id && e.srcIndex === i) ? src : null;
+}
+const kb = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB");
+// PDF names and dates, as people read them ("D:20200101093000-05'00'" -> the date and time)
+const INFO_LABEL = { Producer: "Producer (program)", Creator: "Creator (program)", CreationDate: "Created", ModDate: "Last changed" };
+function pdfDate(v) {
+  const m = /^D:(\d{4})(\d{2})?(\d{2})?(\d{2})?(\d{2})?(\d{2})?([Z+-])?(\d{2})?'?(\d{2})?/.exec(v || ""); if (!m) return v;
+  const [, y, mo = "01", d = "01", h = "00", mi = "00", se = "00", z, oh = "00", om = "00"] = m;
+  const t = Date.UTC(+y, +mo - 1, +d, +h, +mi, +se) - (z === "+" ? 1 : z === "-" ? -1 : 0) * (+oh * 60 + +om) * 60000;
+  return isNaN(t) ? v : new Date(t).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) + (z ? "" : " (no time zone)");
+}
+function foundList(box, label, f) {   // what a scan found, as text nodes (the values come from the file: never as HTML)
+  const head = document.createElement("div"); head.style.cssText = "font-weight:600;margin:6px 0 2px";
+  head.textContent = label; box.appendChild(head);
+  const line = (text, muted) => { const d = document.createElement("div"); d.textContent = text; d.style.cssText = "font-size:12.5px;overflow-wrap:anywhere" + (muted ? ";color:var(--muted)" : ""); box.appendChild(d); };
+  if (!f) return line("Couldn't be read here.", true);
+  if (f.locked) return line("Locked: unlock it first with the Unlock tool.", true);
+  (f.info || []).forEach(([k, v]) => line((INFO_LABEL[k] || k) + (v ? ": " + (/^D:\d{4}/.test(v) ? pdfDate(v) : v) : "")));
+  const rest = describeFound({ ...f, info: [] });
+  if (rest) line((f.info && f.info.length ? "Also " : "") + rest + ".");
+  if (!(f.info && f.info.length) && !rest) line("Nothing: it carries no metadata.", true);
+}
+function openCleanMeta() {
+  panelShell("Clear metadata", `
+    <div style="font-size:12px;color:var(--muted);margin-bottom:8px;line-height:1.45">Saves a copy without what the PDF says about itself: the program that made it, title, author, dates, XMP, the file ID, comment authors, page thumbnails, private program data and photo details (EXIF, GPS). The pages, pictures, words, links and form fields stay. Nothing leaves your browser.</div>
+    <div id="pe_cm_found" style="margin:0 0 10px;line-height:1.4">Reading what it says about itself…</div>
+    <label style="display:flex;gap:8px;align-items:center;font-size:12.5px;margin:4px 0"><input type="checkbox" id="pe_cm_all"${cleanAllOn() ? " checked" : ""}> Clear metadata on every PDF saved from these tools</label>
+    <button class="btn" id="pe_cm_go">Save without metadata</button>`);
+  $("pe_cm_all").onchange = () => { try { localStorage.setItem(CLEAN_KEY, $("pe_cm_all").checked ? "1" : "0"); } catch (_) {} note($("pe_cm_all").checked ? "Every PDF saved from the tools will be saved without metadata." : "PDFs saved from the tools keep what they say about themselves again."); };
+  (async () => {
+    // in the editor the tool gets the document as edited (rebuilt here); what the opened files carried is listed instead
+    const inEditor = document.body.classList.contains("toolpanel") && window.__cal2DocOriginals, box = $("pe_cm_found");
+    const used = inEditor ? window.__cal2DocOriginals() : sources.filter((s) => pages.some((e) => e.srcId === s.id));
+    const scans = await Promise.all(used.map((s) => scanPdfBytes(s.bytes, { keep: KEEP_INFO })));
+    if (!box.isConnected) return;
+    box.textContent = "";
+    if (!used.length) { box.textContent = "This document was made here from pictures or text: it carries only what the save adds, which is left out."; return; }
+    used.forEach((s, i) => foundList(box, used.length > 1 ? s.name : "What it says about itself", scans[i]));
+  })().catch((e) => { if ($("pe_cm_found")) $("pe_cm_found").textContent = "Couldn't read it: " + (e.message || e); });
+  $("pe_cm_go").onclick = () => withBusy("Clearing metadata…", async () => {
+    const whole = await wholeFile();
+    const input = whole ? whole.bytes : await (pages.some((e) => e.red && e.red.length) ? await rasterizeToPdf(pages, 300 / 72, 0.92) : await buildPdf(pages)).save({ useObjectStreams: true });
+    let r;
+    try { r = await cleanPdfBytes(input, { keep: KEEP_INFO }); }
+    catch (e) { if (e instanceof LockedPdfError) return note("This PDF is locked. Unlock it with the Unlock tool first, then clear its metadata.", true); throw e; }
+    const name = ((sources[0] && sources[0].name) || "document.pdf").replace(/\.pdf$/i, "") + "-clean.pdf";
+    const left = await scanPdfBytes(r.bytes, { keep: KEEP_INFO }), still = left && describeFound(left);
+    const msg = `Saved ${name} (${kb(input.length)} → ${kb(r.bytes.length)}).` + (still ? " Still in it: " + still + "." : left ? " Checked: nothing is left but the pages." : "");
+    if (window.__cal2PdfSaveHook && await window.__cal2PdfSaveHook(r.bytes, name)) { note(msg.replace(/^Saved [^ ]+/, "Cleared the document's metadata")); return; }
+    dl(name, new Blob([r.bytes], { type: "application/pdf" }));
+    note(msg, !!still);
+  });
+}
 function openProtect() {
   panelShell("Protect", `
     <div style="font-size:12px;color:var(--muted);margin-bottom:8px;line-height:1.45">Lock the PDF with a password. It is encrypted with AES-256 right here in your browser, and Acrobat, Chrome, Edge, Preview and phone readers ask for the password to open it. Keep the password safe: it can't be recovered.</div>

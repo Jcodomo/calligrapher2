@@ -1,0 +1,21 @@
+[package]
+name = "pdfclean"
+version = "1.0.0"
+edition = "2021"
+publish = false
+description = "Clear metadata: what a PDF or a JPEG photo says about itself besides its pages, compiled to WebAssembly for the browser."
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# no default features: no rayon threads, no date libraries; encryption code is linked but never used (locked PDFs are refused)
+lopdf = { version = "=0.42.0", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

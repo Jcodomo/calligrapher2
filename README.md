@@ -57,6 +57,7 @@ Prerequisites: `rustup` with the wasm target.
 ```bash
 rustup target add wasm32-unknown-unknown
 ./build.sh
+node tools/build-pdfclean.mjs   # Clear metadata's cleaner (rust/pdfclean -> web/pdfclean.wasm), then its checks
 ```
 
 ## Run locally
@@ -80,10 +81,13 @@ Pages, S3, etc. No server code runs in production.
 ```
 calligrapher2/
 ├── src/lib.rs        # the Rust engine (glyphs, layout, rendering, WASM ABI)
+├── rust/pdfclean/    # Clear metadata in Rust (PDFs and JPEG photos), built to web/pdfclean.wasm
 ├── web/
 │   ├── index.html    # UI
 │   ├── app.js        # WASM loader + controls + export
-│   └── calligrapher2.wasm   # built engine (from build.sh)
+│   ├── calligrapher2.wasm   # built engine (from build.sh)
+│   ├── metaclean.js  # loads pdfclean.wasm (JavaScript fallback inside)
+│   └── pdfclean.wasm # built cleaner (from tools/build-pdfclean.mjs)
 ├── server.js         # local dev server
 ├── build.sh          # build + stage
 └── Cargo.toml

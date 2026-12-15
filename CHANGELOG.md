@@ -5,6 +5,22 @@ OCR & fonts, Handwriting & signatures, Forms & signing, Site & layout, and Fixes
 The same list is on the site at https://jcodomo.github.io/calligrapher2/changelog.html
 (rebuilt with `node tools/changelog-page.mjs`).
 
+## 2026-12-15
+
+### PDF tools
+- **Clear metadata in the PDF tools.** A new Clear metadata tool (in the PDF tools, in the editor's Convert & Optimize bar, and on the home page as Clear PDF Metadata, under Protect) first lists what the PDF says about itself: each document detail with its value (title, author, the program that made it, when it was created and last changed, shown as a date and time), and whether it has XMP, a file ID, private program data, page thumbnails, comment authors and photo details. Values are shown as plain text, so a title with code in it is shown as typed.
+  - **Save without metadata** saves a copy without any of that, then reads the copy again and says "Checked: nothing is left but the pages."
+  - **When the pages are the file's own** (one file, every page, in order, not turned), the file is cleaned as it is, so its bookmarks and form stay. Otherwise the pages are put together first, as the other tools do, and redaction boxes are burnt in.
+  - **A locked PDF is not unlocked by cleaning:** the tool asks you to unlock it with the Unlock tool first.
+  - **Clear metadata on every PDF saved from these tools:** a remembered tick box. Merge, Split, Compress, OCR, Flatten and the other tools then save without metadata too. The signing record stays, so a document signed here can still be checked.
+
+### Downloads & exports
+- **Clear metadata now runs in Rust** (rust/pdfclean, built to web/pdfclean.wasm, about 270 KB to download, loaded only the first time it is needed). The Download panel's Clear metadata button and the new tool use it; if it can't load, the JavaScript it replaced does the same job.
+  - **Same results as before:** on a sample PDF the Rust and JavaScript cleaners find and take out the same things, and the cleaned files show the same pages, words, form fields and bookmarks, pixel for pixel. Photo details are cut the same, byte for byte, on 20,000 generated photos and broken files (tools/pdfclean-check.mjs).
+  - **Faster on big files:** a 200-page PDF with a photo on every page (2.8 MB) is cleaned in about 20 ms, against about 160 ms in JavaScript. The cleaned file is the same size or a little smaller.
+  - **Safer on broken files:** 400 damaged PDFs were each cleaned or refused, and none stopped the page.
+  - Tests: tools/stress-pdfclean.browser.js (24 checks, sample data only), tools/stress-metadata.browser.js (29), and the PDF tools test (42 checks, and 45 with every PDF cleaned).
+
 ## 2026-12-10
 
 ### Downloads & exports

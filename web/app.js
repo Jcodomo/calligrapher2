@@ -1,7 +1,7 @@
 // Calligrapher 2.0 front-end. Rust/WASM engine + document signing + scan finish.
 // WASM C ABI: alloc / dealloc / generate / result_ptr + linear `memory`.
 
-import { initPdfEditor } from "./pdfedit.js?v=56";
+import { initPdfEditor } from "./pdfedit.js?v=59";
 import { saveRecent, saveRecentWork, listRecents, getRecent, delRecent, makeRecentCard, listMemory, saveMemory, forgetMemory } from "./recents.js?v=3";
 import { primeFromStrokes, supportedChar } from "./neural.js?v=2";
 import { FONT_LIB, FONT_CATS, fontEntry, ensureFont, ensureFontsIn, matchPdfFont, addUserFont, removeUserFont } from "./fonts.js?v=6";
@@ -9,6 +9,7 @@ import { scanPdfWatermarks, removePdfWatermarks, eraseColor, inpaint, pageBackgr
 import { pdfjsReady, pdfLibReady, warmPdfLibs, prefetchOn, canvasBytes } from "./libs.js?v=2";
 import { stripEditedText, putWordsBack } from "./pdftext.js?v=3";
 import { decryptPdfBytes } from "./pdfcrypt.js?v=2";
+import { cleanPdfBytes, stripJpegMeta } from "./metaclean.js?v=1";
 import { scanWorkersSupported, scanOffThread, scanConcurrency, warmRealistic, bilevelPng, overlayPng } from "./scanpool.js?v=5";
 
 const WASM_URL = "./calligrapher2.wasm";
@@ -3650,7 +3651,7 @@ const TOOL_MAP = {
   write: ["sign", "handwrite"], handwrite: ["sign", "handwrite"], signature: ["sign", "sig", "signature"], sigimport: ["sign", "sig", "sigimport"],
   merge: ["organize", "pw:merge"], organize: ["organize"], rotate: ["organize"], delete: ["organize"], split: ["organize", "pw:split"], extract: ["organize", "pw:extract"], number: ["organize", "panel:number"],
   unwatermark: ["edit", "wm"], drawsig: ["sign", "drawsig"], pdffonts: ["edit", "fonts"],
-  compress: ["convert", "panel:compress"], pdf2img: ["convert", "panel:img"], pdf2word: ["convert", "panel:pdfword"], fillweb: ["sign", "fillweb"], enhance: ["convert", "panel:enhance"], ocr: ["convert", "panel:ocr"], flatten: ["convert", "panel:flatten"], protect: ["convert", "panel:protect"], pdf2excel: ["convert", "panel:pdfexcel"], pdf2ppt: ["convert", "panel:pdfppt"],
+  compress: ["convert", "panel:compress"], pdf2img: ["convert", "panel:img"], pdf2word: ["convert", "panel:pdfword"], fillweb: ["sign", "fillweb"], enhance: ["convert", "panel:enhance"], ocr: ["convert", "panel:ocr"], flatten: ["convert", "panel:flatten"], cleanmeta: ["convert", "panel:cleanmeta"], protect: ["convert", "panel:protect"], pdf2excel: ["convert", "panel:pdfexcel"], pdf2ppt: ["convert", "panel:pdfppt"],
 };
 function applyTool(id) {
   const m = TOOL_MAP[id]; if (!m || !doc) return false;
@@ -4816,70 +4817,19 @@ function applyPdfMeta(pdf) {
 }
 // "Clear metadata" (the download panel's button; remembered): what a file says about itself besides its pages goes.
 const clearMetaOn = () => !!(dlOpts.meta && dlOpts.meta.strip);
-// A JPEG without its EXIF / XMP (APP1: camera, GPS, dates), IPTC (APP13), other makers' notes and comments; kept: JFIF
-// (APP0), the colour profile (APP2) and Adobe's colour flag (APP14), which change how the colours read. null = nothing to cut.
-function stripJpegMeta(b) {
-  if (!b || b.length < 4 || b[0] !== 0xff || b[1] !== 0xd8) return null;
-  const keep = [b.subarray(0, 2)]; let i = 2, cut = false;
-  while (i + 4 <= b.length) {
-    if (b[i] !== 0xff) return null;
-    const mk = b[i + 1];
-    if (mk === 0xff) { i++; continue; }   // fill byte
-    if (mk === 0xda || mk === 0xd9) { keep.push(b.subarray(i)); break; }   // start of the picture data: the rest as it is
-    if (mk === 0x01 || (mk >= 0xd0 && mk <= 0xd7)) { keep.push(b.subarray(i, i + 2)); i += 2; continue; }
-    const len = (b[i + 2] << 8) | b[i + 3]; if (len < 2 || i + 2 + len > b.length) return null;
-    const app = mk >= 0xe0 && mk <= 0xef, drop = mk === 0xfe || (app && mk !== 0xe0 && mk !== 0xe2 && mk !== 0xee);
-    if (drop) cut = true; else keep.push(b.subarray(i, i + 2 + len));
-    i += 2 + len;
-  }
-  if (!cut) return null;
-  const out = new Uint8Array(keep.reduce((n, a) => n + a.length, 0)); let o = 0;
-  for (const a of keep) { out.set(a, o); o += a.length; }
-  return out;
+// The document-information entries that stay when Clear metadata is on: the signing record when the document was signed
+// here (it checks the signing code printed on the page), and the PDF details you typed.
+function keptPdfDetails() {
+  const m = dlOpts.meta || {};
+  return ["GhostCalligrapherSigning", m.title && "Title", m.author && "Author", m.subject && "Subject", m.keywords && "Keywords"].filter(Boolean);
 }
-// Everything but the pages: the document-information entries (program, author, title, dates), XMP, the file ID, private
-// program data (PieceInfo), page thumbnails (they can show a page before it was edited), page and comment dates, comment
-// author names, photo details inside pictures, and anything no longer used by the pages (removed pages' leftovers).
-// Kept: the signing record when the document was signed here (it checks the signing code printed on the page).
-// Runs after flush(), so pictures and fonts embedded for this save are in the file to be cleaned.
-function clearPdfMeta(pdf) {
-  const L = window.PDFLib, ctx = pdf.context, N = (k) => L.PDFName.of(k), str = (o) => (o ? String(o) : "");
-  try { const info = pdf.getInfoDict(); for (const k of info.keys()) if (str(k) !== "/GhostCalligrapherSigning") info.delete(k); } catch (_) {}
-  if (!ctx.trailerInfo.Encrypt) ctx.trailerInfo.ID = undefined;
-  for (const [ref, obj] of ctx.enumerateIndirectObjects()) {
-    const d = obj instanceof L.PDFDict ? obj : obj && obj.dict instanceof L.PDFDict ? obj.dict : null; if (!d) continue;
-    ["Metadata", "PieceInfo", "LastModified"].forEach((k) => d.delete(N(k)));
-    const type = str(d.get(N("Type"))), sub = str(d.get(N("Subtype")));
-    if (type === "/Page") d.delete(N("Thumb"));
-    if (type === "/Annot" || (sub && d.has(N("Rect")) && type !== "/XObject")) {   // a comment or form field on a page
-      d.delete(N("M")); d.delete(N("CreationDate"));
-      if (sub !== "/Widget") d.delete(N("T"));   // a comment's author (a form field's /T is its name, which stays)
-    }
-    if (obj instanceof L.PDFRawStream && sub === "/Image" && str(d.get(N("Filter"))) === "/DCTDecode") {
-      const b = stripJpegMeta(obj.contents); if (b) ctx.assign(ref, L.PDFRawStream.of(d, b));
-    }
-  }
-  const seen = new Set(), stack = [ctx.trailerInfo.Root, ctx.trailerInfo.Info, ctx.trailerInfo.Encrypt].filter(Boolean);
-  while (stack.length) {   // keep only what the document still reaches
-    const o = stack.pop();
-    if (o instanceof L.PDFRef) { if (!seen.has(o.tag)) { seen.add(o.tag); const v = ctx.lookup(o); if (v) stack.push(v); } }
-    else if (o instanceof L.PDFDict) { for (const v of o.values()) stack.push(v); }
-    else if (o instanceof L.PDFArray) { for (let i = 0; i < o.size(); i++) stack.push(o.get(i)); }
-    else if (o && o.dict instanceof L.PDFDict) stack.push(o.dict);
-  }
-  if (seen.size) for (const [ref] of ctx.enumerateIndirectObjects()) if (!seen.has(ref.tag)) ctx.delete(ref);
-  return pdf;
-}
-// Every downloaded PDF is saved here: Clear metadata first, when it is on, then the PDF details you typed.
+// Every downloaded PDF is saved here, with the PDF details you typed. When Clear metadata is on, the saved file then goes
+// through the cleaner (metaclean.js: Rust, with a JavaScript fallback), which takes out everything but the pages.
 async function savePdf(pdf, opts = saveOpts()) {
-  if (clearMetaOn()) {
-    try {
-      // form fields pdf-lib would redraw while saving are redrawn now, so nothing new is added after the clean-up
-      const form = pdf.formCache && pdf.formCache.getValue && pdf.formCache.getValue(); if (form) form.updateFieldAppearances();
-      await pdf.flush(); clearPdfMeta(pdf);
-    } catch (e) { console.warn("Clear metadata:", e); }
-  }
-  return applyPdfMeta(pdf).save(opts);
+  const bytes = await applyPdfMeta(pdf).save(opts);
+  if (!clearMetaOn()) return bytes;
+  try { return (await cleanPdfBytes(bytes, { keep: keptPdfDetails(), objectStreams: opts.useObjectStreams !== false })).bytes; }
+  catch (e) { console.warn("Clear metadata:", e); toast("Clear metadata could not run on this PDF, so it was saved with its details."); return bytes; }
 }
 // Word, Excel, PowerPoint and .zip downloads: the program, author and dates in docProps, the date on every file inside,
 // and photo details in pictures inside. The files themselves are unchanged.
@@ -4895,7 +4845,7 @@ async function clearZipMeta(blob) {
     const f = zin.files[name];
     if (f.dir) { zout.folder(name); continue; }
     let data = EMPTY[name] != null ? EMPTY[name] : await f.async("uint8array");
-    if (/\.jpe?g$/i.test(name)) data = stripJpegMeta(data) || data;
+    if (/\.jpe?g$/i.test(name)) data = (await stripJpegMeta(data)) || data;
     zout.file(name, data, { date: when, comment: "" });
   }
   zout.files && Object.values(zout.files).forEach((f) => { if (f.dir) f.date = when; });
@@ -7645,6 +7595,7 @@ window.__cal2IdentifyFont = (crop, text, families) => identifyFont(crop, text, f
   window.__cal2InsertImageFile = insertImageFile;
   window.__cal2OpenDrawPad = (m) => openDrawPad(m);
   window.__cal2PdfSaveHook = applyPdfResult;
+  window.__cal2DocOriginals = () => docSources.filter((s) => s.kind === "pdf" && s.bytes).map((s) => ({ name: s.name || docName, bytes: s.bytes }));   // Clear metadata lists what the opened files carried
   window.__cal2PdfPanelClosed = () => { closePanelTool(); render(); };
   window.__cal2RefreshRecents = refreshRecentLists;
   window.__cal2OpenInSign = async (buf, name) => {
